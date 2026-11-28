@@ -1,0 +1,30 @@
+{
+  "protocolVersion": 2,
+  "requiredAnimationModes": ["aurora_island", "liquid_merge"],
+  "paletteHex": ["#FF6778", "#FFBA71", "#BC82F3", "#8D99FF", "#F5B9EA"],
+  "maxFrameTimeBudgetMs": 8.0,
+  "sustainedDowngradeWindowSec": 2.0,
+  "sasVector": {
+    "sharedSecretHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "idA": "device-alpha",
+    "idB": "device-beta",
+    "pubAHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "pubBHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "code": "482910"
+  },
+  "sanitizationVectors": [
+    ["../../etc/passwd", "passwd"],
+    ["folder\\\\nested\\\\photo.jpg", "photo.jpg"],
+    ["...secret.txt", "secret.txt"],
+    ["..", "portal_file"],
+    ["", "portal_file"]
+  ],
+  "errorCodes": [
+    "unauthorized",
+    "bad_message",
+    "unsupported_version",
+    "payload_too_large",
+    "sha256_mismatch",
+    "USER_DECLINED"
+  ]
+}

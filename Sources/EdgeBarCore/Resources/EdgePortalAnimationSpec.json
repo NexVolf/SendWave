@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "paletteHex": [
+    "#FF6778",
+    "#FFBA71",
+    "#BC82F3",
+    "#8D99FF",
+    "#F5B9EA"
+  ],
+  "rotationPeriodSeconds": 6.0,
+  "geometry": {
+    "ringSpanPt": 244.0,
+    "ringDepthPt": 114.0,
+    "ringStrokeWidthPt": 5.0,
+    "innerStrokeWidthPx": 1.0,
+    "innerStrokeWhiteOpacity": 0.30,
+    "glowLayers": [
+      {
+        "name": "tight",
+        "blurRadiusPt": 5.0,
+        "widthMultiplier": 2.0,
+        "opacity": 0.92
+      },
+      {
+        "name": "medium",
+        "blurRadiusPt": 15.0,
+        "widthMultiplier": 4.2,
+        "opacity": 0.62
+      },
+      {
+        "name": "wide",
+        "blurRadiusPt": 32.0,
+        "widthMultiplier": 7.6,
+        "opacity": 0.36
+      }
+    ],
+    "breathing": {
+      "frequencyHz": 0.45,
+      "amplitude": 0.08
+    },
+    "specular": {
+      "speedRadiansPerSec": 1.65,
+      "arcWidthRadians": 0.56,
+      "intensity": 0.62
+    },
+    "grainAmplitude": 0.014,
+    "card": {
+      "minScale": 0.30,
+      "maxScale": 1.0,
+      "commitOvershootScale": 1.045,
+      "maxPerspectiveTiltDegrees": 14.0,
+      "maxTravelPt": 152.0,
+      "committedTravelPt": 168.0
+    }
+  },
+  "springs": {
+    "anticipation": {
+      "response": 0.16,
+      "damping": 0.82,
+      "pulseDurationSec": 0.15
+    },
+    "opening": {
+      "response": 0.45,
+      "damping": 0.72,
+      "startScale": 0.40,
+      "overshootScale": 1.05,
+      "settleScale": 1.0
+    },
+    "positionY": {
+      "response": 0.20,
+      "damping": 1.0
+    },
+    "progress": {
+      "response": 0.19,
+      "damping": 0.98
+    },
+    "commit": {
+      "response": 0.34,
+      "damping": 0.62,
+      "ringPulseScale": 1.08,
+      "cardOvershootScale": 1.045
+    },
+    "success": {
+      "checkmarkDurationSec": 0.40,
+      "collapseFlashDurationSec": 0.35,
+      "checkmarkResponse": 0.24,
+      "checkmarkDamping": 0.88,
+      "collapseResponse": 0.30,
+      "collapseDamping": 0.86
+    },
+    "cancel": {
+      "response": 0.36,
+      "damping": 0.88
+    }
+  },
+  "states": [
+    "idle",
+    "anticipation",
+    "opening",
+    "active",
+    "emerging",
+    "commit",
+    "success",
+    "cancel"
+  ],
+  "syncFields": [
+    "state",
+    "progress",
+    "y",
+    "gradientPhaseSeed"
+  ],
+  "modes": [
+    "aurora_island",
+    "liquid_merge"
+  ],
+  "maxFrameTimeBudgetMs": 8.0,
+  "sustainedDowngradeWindowSec": 2.0
+}
+

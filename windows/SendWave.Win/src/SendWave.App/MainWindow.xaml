@@ -1,0 +1,41 @@
+<Window
+    x:Class="SendWave.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="SendWave for Windows">
+
+    <Grid Padding="20" RowSpacing="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Spacing="6">
+            <TextBlock Text="SendWave Mesh Portal" FontSize="22" FontWeight="SemiBold"/>
+            <TextBlock x:Name="IdentityBanner" Opacity="0.78" FontSize="12"/>
+        </StackPanel>
+
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="10">
+            <ComboBox x:Name="ModeSelector" Header="Portal Animation Mode" SelectedIndex="0" SelectionChanged="OnModeChanged">
+                <ComboBoxItem Content="Aurora + Island" Tag="aurora_island"/>
+                <ComboBoxItem Content="Liquid Glass Merge" Tag="liquid_merge"/>
+            </ComboBox>
+            <Button Content="Preview Overlay" Click="OnPreviewOverlay"/>
+            <Button Content="Send Files (Multi-Select)" Click="OnPickAndSendFiles"/>
+            <ToggleSwitch x:Name="StartupToggle" Header="Start at Login" Toggled="OnStartupToggled"/>
+        </StackPanel>
+
+        <Grid Grid.Row="2" ColumnSpacing="14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <ListView x:Name="PeerListView" Grid.Column="0" SelectionMode="Multiple" Header="Trusted LAN Peers (Ctrl/Click Multi-Select)"/>
+            <ListView x:Name="HistoryListView" Grid.Column="1" Header="Synced Transfer History (Downloads\Portal)"/>
+        </Grid>
+
+        <TextBlock x:Name="StatusFooter" Grid.Row="3" Opacity="0.8" Text="Ready on LAN (_edgeportal._tcp)"/>
+    </Grid>
+</Window>

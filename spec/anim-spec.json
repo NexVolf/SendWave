@@ -1,0 +1,283 @@
+{
+  "version": 2,
+  "legacyCompatibilityVersion": 1,
+  "paletteHex": [
+    "#FF6778",
+    "#FFBA71",
+    "#BC82F3",
+    "#8D99FF",
+    "#F5B9EA"
+  ],
+  "rotationPeriodSeconds": 6.0,
+  "common": {
+    "motionModel": "springs_only_no_linear_or_ease_tweens",
+    "interruptibleRetarget": true,
+    "preserveVelocityOnInterrupt": true,
+    "targetRefreshRatesHz": [60, 120],
+    "maxFrameTimeBudgetMs": 8.0,
+    "maxIntegratorSubstepSec": 0.0041666667,
+    "zeroPerFrameAllocations": true,
+    "stopIdleAnimations": true,
+    "accessibility": {
+      "respectReduceMotion": true,
+      "respectReduceTransparency": true,
+      "respectBatterySaver": true,
+      "respectAnimatorDurationScale": true
+    },
+    "reduceMotionBehavior": {
+      "disableContinuousWavesAndParticles": true,
+      "disablePerspectiveTilt": true,
+      "useShortFadeSpringResponse": 0.16,
+      "keepStatusPillAndCheckmark": true
+    },
+    "reduceTransparencyBehavior": {
+      "disableBackdropBlur": true,
+      "useTranslucentSolidTintOpacity": 0.90,
+      "disableChromaticDispersion": true
+    },
+    "jitterSmoothing": {
+      "expectedNetworkBurstMs": 50,
+      "senderEmitMinIntervalMs": 16,
+      "neverSendFrameNumbersOrTimestamps": true,
+      "syncFields": [
+        "state",
+        "progress",
+        "y",
+        "phaseSeed",
+        "deviceId",
+        "mode",
+        "edge",
+        "fileCount"
+      ]
+    },
+    "haptics": {
+      "pickup": "GESTURE_START",
+      "edgeApproachTick": "CLOCK_TICK",
+      "thresholdEnter": "EFFECT_TICK",
+      "portalOpen": "CONTEXT_CLICK",
+      "commitClick": "EFFECT_CLICK",
+      "commitSettle": "EFFECT_HEAVY_CLICK",
+      "successConfirm": "CONFIRM"
+    },
+    "watchdogsMs": {
+      "dragStaleNoEvents": 8000,
+      "commitOverlayMax": 500,
+      "successOverlayMax": 3000,
+      "cancelOverlayMax": 2000,
+      "remoteHudInactivityHide": 5000,
+      "overlayClosedOnCommit": true
+    }
+  },
+  "geometry": {
+    "ringSpanPt": 244.0,
+    "ringDepthPt": 114.0,
+    "ringStrokeWidthPt": 5.0,
+    "innerStrokeWidthPx": 1.0,
+    "innerStrokeWhiteOpacity": 0.30,
+    "glowLayers": [
+      {
+        "name": "tight",
+        "blurRadiusPt": 5.0,
+        "widthMultiplier": 2.0,
+        "opacity": 0.92
+      },
+      {
+        "name": "medium",
+        "blurRadiusPt": 15.0,
+        "widthMultiplier": 4.2,
+        "opacity": 0.62
+      },
+      {
+        "name": "wide",
+        "blurRadiusPt": 32.0,
+        "widthMultiplier": 7.6,
+        "opacity": 0.36
+      }
+    ],
+    "breathing": {
+      "frequencyHz": 0.45,
+      "amplitude": 0.08
+    },
+    "specular": {
+      "speedRadiansPerSec": 1.65,
+      "arcWidthRadians": 0.56,
+      "intensity": 0.62
+    },
+    "grainAmplitude": 0.014,
+    "dimScrim": {
+      "targetBlackOpacity": 0.28,
+      "fadeInMaxDurationMs": 200,
+      "fadeInResponse": 0.17,
+      "fadeInDamping": 0.96,
+      "fadeOutResponse": 0.50,
+      "fadeOutDamping": 0.94
+    },
+    "card": {
+      "aspectRatio": 0.81,
+      "minScale": 0.30,
+      "maxScale": 1.0,
+      "pickupLiftScale": 1.05,
+      "anticipationSquashScale": 0.94,
+      "commitOvershootScale": 1.045,
+      "maxPerspectiveTiltDegrees": 14.0,
+      "maxTravelPt": 152.0,
+      "committedTravelPt": 168.0,
+      "cornerRadiusPt": 18.0,
+      "innerRimWidthPx": 1.0,
+      "innerRimWhiteOpacity": 0.30
+    }
+  },
+  "springs": {
+    "anticipation": {
+      "response": 0.16,
+      "damping": 0.82,
+      "pulseDurationSec": 0.15
+    },
+    "opening": {
+      "response": 0.45,
+      "damping": 0.72,
+      "startScale": 0.40,
+      "overshootScale": 1.05,
+      "settleScale": 1.0
+    },
+    "pickup": {
+      "response": 0.22,
+      "damping": 0.68
+    },
+    "ghostFollow": {
+      "response": 0.08,
+      "damping": 1.0
+    },
+    "positionY": {
+      "response": 0.20,
+      "damping": 1.0
+    },
+    "progress": {
+      "response": 0.19,
+      "damping": 0.98
+    },
+    "commit": {
+      "response": 0.34,
+      "damping": 0.62,
+      "ringPulseScale": 1.08,
+      "cardOvershootScale": 1.045
+    },
+    "success": {
+      "checkmarkDurationSec": 0.40,
+      "collapseFlashDurationSec": 0.35,
+      "checkmarkResponse": 0.24,
+      "checkmarkDamping": 0.88,
+      "collapseResponse": 0.30,
+      "collapseDamping": 0.86
+    },
+    "cancel": {
+      "response": 0.36,
+      "damping": 0.88
+    },
+    "islandMorph": {
+      "response": 0.42,
+      "damping": 0.78
+    }
+  },
+  "capabilityPolicy": {
+    "defaultMode": "aurora_island",
+    "fallbackMode": "aurora_island",
+    "autoDowngrade": {
+      "enabled": true,
+      "targetFrameBudgetMs": 8.0,
+      "sustainedOverBudgetWindowSec": 2.0,
+      "downgradeToMode": "aurora_island",
+      "coolDownSec": 30.0
+    },
+    "platforms": {
+      "mac": {
+        "liquid_merge": { "requiresMetal": true, "requires120Hz": false, "disallowLowPowerMode": false },
+        "aurora_island": { "requiresMetal": false, "requires120Hz": false }
+      },
+      "android": {
+        "liquid_merge": {
+          "minApiLevel": 33,
+          "minRefreshRateHz": 120,
+          "disallowBatterySaver": true,
+          "disallowReduceMotion": true
+        },
+        "aurora_island": {
+          "minApiLevel": 26,
+          "agslPreferredApiLevel": 33
+        }
+      },
+      "windows": {
+        "liquid_merge": { "requiresGpuShader": true, "disallowBatterySaver": true, "disallowReduceMotion": true },
+        "aurora_island": { "requiresGpuShader": false }
+      }
+    }
+  },
+  "modes": {
+    "liquid_merge": {
+      "id": "liquid_merge",
+      "displayName": "Liquid Glass Merge",
+      "isPremium": true,
+      "metaball": {
+        "smoothMinK": 0.24,
+        "dropletBaseRadiusRatio": 0.075,
+        "maxStretchDepthRatio": 0.32,
+        "neckThinningProgressStart": 0.25,
+        "neckSnapProgress": 0.94,
+        "neckMinimumWaistRatio": 0.18,
+        "thumbnailTravelProgressRange": [0.18, 0.92],
+        "refractionOffsetRatio": 0.035,
+        "chromaticDispersion": 0.055,
+        "fresnelWhiteRimPx": 1.0,
+        "specularIntensity": 0.78
+      },
+      "commitSplash": {
+        "dropletCount": 8,
+        "maxScatterRadiusPt": 118.0,
+        "splashRingMaxPt": 260.0,
+        "cardEmergenceOvershootScale": 1.07
+      }
+    },
+    "aurora_island": {
+      "id": "aurora_island",
+      "displayName": "Aurora Edge + Island Morph",
+      "isDefault": true,
+      "perimeterBorder": {
+        "colorsHex": ["#FF6778", "#FFBA71", "#BC82F3", "#8D99FF"],
+        "strokeWidthPt": 4.5,
+        "glowRadiusPt": 16.0,
+        "travelResponse": 0.38,
+        "travelDamping": 0.84,
+        "bilateralPerimeterTravel": true
+      },
+      "islandPill": {
+        "macAnchor": "screen_center",
+        "androidAnchor": "screen_center",
+        "windowsAnchor": "screen_center",
+        "collapsedSizePt": { "width": 280.0, "height": 60.0 },
+        "expandedCardSizePt": { "width": 344.0, "height": 232.0 },
+        "ringDiameterPt": 30.0,
+        "ringStrokeWidthPt": 3.5,
+        "cornerRadiusCollapsedPt": 30.0,
+        "cornerRadiusExpandedPt": 26.0,
+        "stackBadgeMaxVisible": 99
+      }
+    }
+  },
+  "states": [
+    "idle",
+    "anticipation",
+    "opening",
+    "active",
+    "emerging",
+    "commit",
+    "success",
+    "cancel"
+  ],
+  "syncFields": [
+    "state",
+    "progress",
+    "y",
+    "gradientPhaseSeed"
+  ]
+}
+

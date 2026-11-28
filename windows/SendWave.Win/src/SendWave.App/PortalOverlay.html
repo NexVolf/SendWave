@@ -1,0 +1,129 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body { margin:0; padding:0; width:100vw; height:100vh; overflow:hidden; background:transparent; }
+  canvas { width:100vw; height:100vh; display:block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// Shared SendWave GPU 2D Canvas Portal Renderer driven exclusively by state from WinUI host:
+// { state, progress, y, phaseSeed, mode, edge, deviceLabel, fileCount }
+// Reads spec ratios: Mode 1 Proximity Bloom, Mode 2 Liquid Glass Merge, Mode 3 Aurora Edge + Island Morph.
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let state = {
+  state: 'hidden', progress: 0, y: 0.5, phaseSeed: 0,
+  mode: 'aurora_island', edge: 'right', deviceLabel: 'Mac', fileCount: 1,
+  reduceMotion: false, batterySaver: false
+};
+let springProgress = 0, velProgress = 0;
+let lastFrameMs = performance.now();
+
+function stepSpring(dt) {
+  const omega = (2 * Math.PI) / 0.36;
+  const k = omega * omega, c = 2 * 0.78 * omega;
+  const accel = -k * (springProgress - state.progress) - c * velProgress;
+  velProgress += accel * dt;
+  springProgress += velProgress * dt;
+  return Math.max(0, Math.min(1.2, springProgress));
+}
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.max(1, innerWidth * dpr);
+  canvas.height = Math.max(1, innerHeight * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+window.updatePortalState = (next) => {
+  state = Object.assign(state, next);
+  if (state.reduceMotion || state.batterySaver) springProgress = state.progress;
+};
+
+function anchorPoint() {
+  const w = innerWidth, h = innerHeight;
+  if (state.edge === 'left') return { x: 0, y: h * state.y };
+  if (state.edge === 'top') return { x: w * state.y, y: 0 };
+  return { x: w, y: h * state.y };
+}
+
+function render(now) {
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameMs) / 1000));
+  lastFrameMs = now;
+  const renderStart = performance.now();
+
+  ctx.clearRect(0, 0, innerWidth, innerHeight);
+  const p = state.state === 'hidden' ? 0 : stepSpring(dt);
+  if (p > 0.01) {
+    const t = now * 0.001 + state.phaseSeed;
+    const { x: ax, y: ay } = anchorPoint();
+    const radius = Math.min(innerWidth, innerHeight) * (0.28 + 0.34 * p);
+
+    if (state.mode === 'aurora_island') {
+      ctx.save();
+      const grad = ctx.createConicGradient(t, ax, ay);
+      grad.addColorStop(0.00, '#FF6778');
+      grad.addColorStop(0.25, '#FFBA71');
+      grad.addColorStop(0.50, '#BC82F3');
+      grad.addColorStop(0.75, '#8D99FF');
+      grad.addColorStop(1.00, '#FF6778');
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 4 + 4 * p;
+      ctx.beginPath();
+      ctx.roundRect(6, 6, innerWidth - 12, innerHeight - 12, 24);
+      ctx.stroke();
+
+      // Centered Aurora Island Morph pill + % progress
+      const pw = 240 + 96 * p, ph = 52 + 84 * p;
+      const px = (innerWidth - pw) * 0.5, py = (innerHeight - ph) * 0.5;
+      ctx.fillStyle = 'rgba(18, 20, 30, 0.90)';
+      ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 24); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.32)'; ctx.lineWidth = 1.2; ctx.stroke();
+
+      ctx.strokeStyle = '#8D99FF'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(px + 26, py + 28, 12, -Math.PI/2, -Math.PI/2 + Math.PI*2*Math.max(0.08, p)); ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = '600 13px Segoe UI, sans-serif';
+      const pct = Math.round(Math.min(1, Math.max(0, p)) * 100);
+      ctx.fillText(`${state.deviceLabel}${state.fileCount > 1 ? ` ×${state.fileCount}` : ''} · ${pct}%`, px + 48, py + 33);
+      ctx.restore();
+    } else if (state.mode === 'liquid_merge') {
+      const dir = state.edge === 'right' ? -1 : 1;
+      const dx = state.edge === 'top' ? ax : ax + dir * (160 * (1 - p) + 40);
+      const dy = state.edge === 'top' ? ay + (160 * (1 - p) + 40) : ay;
+      const rEdge = 34 + 34 * p, rDrop = 38 - 10 * p;
+      ctx.save();
+      ctx.fillStyle = 'rgba(218, 238, 255, 0.72)';
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 1.2;
+      if (p < 0.94) {
+        const waist = Math.max(3, (1 - p) * 24);
+        ctx.beginPath();
+        ctx.moveTo(ax, ay - rEdge * 0.45);
+        ctx.quadraticCurveTo((ax + dx) * 0.5, (ay + dy) * 0.5 - waist, dx, dy - rDrop * 0.45);
+        ctx.lineTo(dx, dy + rDrop * 0.45);
+        ctx.quadraticCurveTo((ax + dx) * 0.5, (ay + dy) * 0.5 + waist, ax, ay + rEdge * 0.45);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+      }
+      ctx.beginPath(); ctx.arc(ax, ay, rEdge, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.arc(dx, dy, rDrop, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  const frameMs = performance.now() - renderStart;
+  if (window.chrome?.webview) {
+    window.chrome.webview.postMessage({ type: 'frame_budget', frameMs });
+  }
+  requestAnimationFrame(render);
+}
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
