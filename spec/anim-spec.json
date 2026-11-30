@@ -243,8 +243,9 @@
       "isDefault": true,
       "perimeterBorder": {
         "colorsHex": ["#FF6778", "#FFBA71", "#BC82F3", "#8D99FF"],
-        "strokeWidthPt": 4.5,
-        "glowRadiusPt": 16.0,
+        "strokeWidthPt": 12.0,
+        "glowRadiusPt": 40.0,
+        "cornerGlowRadiusPt": 82.0,
         "travelResponse": 0.38,
         "travelDamping": 0.84,
         "bilateralPerimeterTravel": true

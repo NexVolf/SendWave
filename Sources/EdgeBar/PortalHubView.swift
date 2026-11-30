@@ -39,10 +39,15 @@ struct PortalHubView: View {
                     status: model.portalServerStatus,
                     pairingStore: pairing,
                     onRefreshNetwork: { model.refreshPortalNetwork() },
+                    onRequestAPKServer: { model.ensureAPKServerRunning() },
                     onRevokeDevice: { model.revokePairedDevice(id: $0) }
                 )
 
-                HStack(alignment: .top, spacing: 12) {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 240), spacing: 12)],
+                    alignment: .leading,
+                    spacing: 12
+                ) {
                     VStack(alignment: .leading, spacing: 7) {
                         HStack {
                             Label("Save Folder", systemImage: "folder.fill")
@@ -69,6 +74,7 @@ struct PortalHubView: View {
                             Text(note)
                                 .font(.caption2)
                                 .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .glassSurfaceCard()
@@ -95,10 +101,12 @@ struct PortalHubView: View {
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(.green)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         } else {
                             Text("Encrypted TLS 1.3 + SHA-256 verified")
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .glassSurfaceCard()
@@ -189,13 +197,18 @@ struct PortalHubView: View {
         let onlineIds = peers.filter { $0.status != .offline }.map(\.deviceId)
 
         VStack(alignment: .leading, spacing: 12) {
-            // Top Bento Config & Share Dock
-            HStack(alignment: .top, spacing: 12) {
+            // Top Bento Config & Share Dock (responsive grid wraps cleanly if narrow)
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 240), spacing: 12)],
+                alignment: .leading,
+                spacing: 12
+            ) {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack(spacing: 8) {
                         Text("This Mac")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
+                            .fixedSize()
                         TextField(
                             "Device name",
                             text: Binding(
@@ -215,6 +228,7 @@ struct PortalHubView: View {
                         } label: {
                             Label("Send Files…", systemImage: "paperplane.fill")
                                 .font(.caption.weight(.semibold))
+                                .lineLimit(1)
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
@@ -225,6 +239,7 @@ struct PortalHubView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .lineLimit(1)
                         .disabled(onlineIds.isEmpty)
 
                         Button("All") {
@@ -232,17 +247,19 @@ struct PortalHubView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .lineLimit(1)
                         .disabled(peers.isEmpty)
                     }
                 }
                 .glassSurfaceCard()
 
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
+                    HStack(spacing: 6) {
                         Text("Portal Style")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        Spacer()
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
                         Picker("", selection: $settings.portalAnimationMode) {
                             ForEach(PortalAnimationMode.allCases) { mode in
                                 Text(mode.shortTitle).tag(mode)
@@ -251,14 +268,14 @@ struct PortalHubView: View {
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .controlSize(.small)
-                        .frame(width: 146)
+                        .frame(width: 124)
                         .onChange(of: settings.portalAnimationMode) { _, newMode in
                             model.portal.setAnimationMode(newMode)
                         }
                     }
 
                     Toggle(
-                        "Queue offline targets until reachable",
+                        "Queue offline targets",
                         isOn: Binding(
                             get: { mesh.queueOfflineWhenUnreachable },
                             set: { mesh.queueOfflineWhenUnreachable = $0 }
@@ -317,7 +334,7 @@ struct PortalHubView: View {
                     .padding(.vertical, 6)
                 } else {
                     LazyVGrid(
-                        columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                        columns: [GridItem(.adaptive(minimum: 235), spacing: 10)],
                         spacing: 10
                     ) {
                         ForEach(peers) { peer in
@@ -497,6 +514,8 @@ struct PortalHubView: View {
                 Text("Place phones & computers on the screen edge you drag toward. Multiple devices on one edge stack top-to-bottom or left-to-right.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 ZStack {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -506,25 +525,29 @@ struct PortalHubView: View {
                                 .strokeBorder(.white.opacity(0.18), lineWidth: 0.85)
                         }
                     VStack(spacing: 8) {
-                        HStack(spacing: 6) {
-                            ForEach(mesh.arrangedPeers(on: .top)) { p in
-                                edgeBadge(p.name, tint: .purple)
+                        let topPeers = mesh.arrangedPeers(on: .top)
+                        if !topPeers.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(topPeers.prefix(4)) { p in
+                                    edgeBadge(p.name, tint: .purple)
+                                }
                             }
                         }
-                        HStack {
-                            VStack(spacing: 6) {
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 6) {
                                 ForEach(mesh.arrangedPeers(on: .left)) { p in
                                     edgeBadge(p.name, tint: .cyan)
                                 }
                             }
-                            Spacer()
+                            .frame(minWidth: 0, maxWidth: 118, alignment: .leading)
+                            Spacer(minLength: 4)
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(.white.opacity(0.09))
                                 .overlay {
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .strokeBorder(.white.opacity(0.22), lineWidth: 0.75)
                                 }
-                                .frame(width: 196, height: 74)
+                                .frame(minWidth: 150, maxWidth: 196, minHeight: 74, maxHeight: 74)
                                 .overlay {
                                     VStack(spacing: 3) {
                                         Image(systemName: "laptopcomputer")
@@ -533,57 +556,66 @@ struct PortalHubView: View {
                                         Text(mesh.editableDeviceName)
                                             .font(.caption.weight(.semibold))
                                             .lineLimit(1)
+                                            .truncationMode(.tail)
                                             .padding(.horizontal, 8)
                                     }
                                 }
-                            Spacer()
-                            VStack(spacing: 6) {
+                            Spacer(minLength: 4)
+                            VStack(alignment: .trailing, spacing: 6) {
                                 ForEach(mesh.arrangedPeers(on: .right)) { p in
                                     edgeBadge(p.name, tint: .pink)
                                 }
                             }
+                            .frame(minWidth: 0, maxWidth: 118, alignment: .trailing)
                         }
                     }
                     .padding(14)
                 }
-                .frame(minHeight: 164)
+                .frame(maxWidth: .infinity, minHeight: 164)
             }
             .glassSurfaceCard()
 
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(peers) { peer in
-                    HStack(spacing: 8) {
-                        Text(peer.name)
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                        Spacer()
-                        Picker(
-                            "",
-                            selection: Binding(
-                                get: { peer.arrangement.edge },
-                                set: { newEdge in
-                                    let slot = mesh.arrangedPeers(on: newEdge).count
-                                    pairing.setArrangement(id: peer.deviceId, edge: newEdge, slotOrder: slot)
+                if peers.isEmpty {
+                    Text("No paired devices yet.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(peers) { peer in
+                        HStack(spacing: 8) {
+                            Text(peer.name)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 8)
+                            Picker(
+                                "",
+                                selection: Binding(
+                                    get: { peer.arrangement.edge },
+                                    set: { newEdge in
+                                        let slot = mesh.arrangedPeers(on: newEdge).count
+                                        pairing.setArrangement(id: peer.deviceId, edge: newEdge, slotOrder: slot)
+                                    }
+                                )
+                            ) {
+                                ForEach(PortalEdge.allCases) { e in
+                                    Text(e.shortTitle).tag(e)
                                 }
-                            )
-                        ) {
-                            ForEach(PortalEdge.allCases) { e in
-                                Text(e.shortTitle).tag(e)
                             }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 138)
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 138)
 
-                        Stepper(
-                            "",
-                            value: Binding(
-                                get: { peer.arrangement.slotOrder },
-                                set: { pairing.setArrangement(id: peer.deviceId, edge: peer.arrangement.edge, slotOrder: max(0, $0)) }
-                            ),
-                            in: 0...8
-                        )
-                        .labelsHidden()
+                            Stepper(
+                                "",
+                                value: Binding(
+                                    get: { peer.arrangement.slotOrder },
+                                    set: { pairing.setArrangement(id: peer.deviceId, edge: peer.arrangement.edge, slotOrder: max(0, $0)) }
+                                ),
+                                in: 0...8
+                            )
+                            .labelsHidden()
+                        }
                     }
                 }
             }
@@ -641,12 +673,17 @@ struct PortalHubView: View {
     @ViewBuilder
     private func studioTab() -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 240), spacing: 12)],
+                alignment: .leading,
+                spacing: 12
+            ) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text("Animation Mode")
                             .font(.caption.weight(.semibold))
-                        Spacer()
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
                         Picker("", selection: $settings.portalAnimationMode) {
                             ForEach(PortalAnimationMode.allCases) { mode in
                                 Text(mode.shortTitle).tag(mode)
@@ -654,7 +691,7 @@ struct PortalHubView: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 158)
+                        .frame(width: 132)
                         .onChange(of: settings.portalAnimationMode) { _, newMode in
                             model.portal.setAnimationMode(newMode)
                         }
@@ -663,7 +700,8 @@ struct PortalHubView: View {
                     HStack {
                         Text("Screen edge")
                             .font(.caption.weight(.semibold))
-                        Spacer()
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
                         Picker("", selection: $settings.portalEdge) {
                             ForEach(PortalEdge.allCases) { edge in
                                 Text(edge.shortTitle).tag(edge)
@@ -671,7 +709,7 @@ struct PortalHubView: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
-                        .frame(width: 178)
+                        .frame(width: 156)
                     }
 
                     HStack(spacing: 8) {
@@ -790,6 +828,7 @@ struct PortalHubView: View {
                     Text(model.dragDetector.dragMonitorStatusNote)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .glassSurfaceCard()
             }
@@ -816,8 +855,10 @@ struct PortalHubView: View {
         Text(title)
             .font(.system(size: 10, weight: .semibold))
             .lineLimit(1)
+            .truncationMode(.tail)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
+            .frame(maxWidth: 112)
             .background(tint.opacity(0.24), in: Capsule())
     }
 }
@@ -826,7 +867,7 @@ private extension View {
     func glassSurfaceCard() -> some View {
         self
             .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 15, style: .continuous)

@@ -80,7 +80,8 @@ private final class StatusBarController: NSObject, NSPopoverDelegate {
             }
         )
         let hosting = NSHostingController(rootView: rootView)
-        let popupSize = NSSize(width: 560, height: 632)
+        let popupSize = NSSize(width: 600, height: 644)
+        hosting.sizingOptions = []
         hosting.preferredContentSize = popupSize
         popover.contentViewController = hosting
         popover.contentSize = popupSize
@@ -209,8 +210,8 @@ private final class SendWaveMainWindowController {
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         win.appearance = NSAppearance(named: .darkAqua)
         win.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.99)
-        win.setContentSize(NSSize(width: 580, height: 644))
-        win.minSize = NSSize(width: 520, height: 560)
+        win.setContentSize(NSSize(width: 640, height: 660))
+        win.minSize = NSSize(width: 500, height: 520)
         win.isReleasedWhenClosed = false
         win.center()
         win.makeKeyAndOrderFront(nil)
@@ -282,12 +283,14 @@ struct EdgeBarMenu: View {
                         HStack(spacing: 7) {
                             Text("SendWave")
                                 .font(.system(size: 16, weight: .bold, design: .rounded))
+                                .lineLimit(1)
                             Text(settings.portalAnimationMode.shortTitle)
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.white.opacity(0.85))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(auroraAccent.opacity(0.28), in: Capsule())
+                                .fixedSize()
                         }
                         HStack(spacing: 5) {
                             Circle()
@@ -297,10 +300,12 @@ struct EdgeBarMenu: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                     }
+                    .layoutPriority(1)
 
-                    Spacer()
+                    Spacer(minLength: 6)
 
                     let quickTargets = quickSendTargetIds
                     if !quickTargets.isEmpty {
@@ -399,7 +404,9 @@ struct EdgeBarMenu: View {
                     Text("⌥⌘E Pause  ·  ⌥⌘P Preview Portal  ·  ⌥⌘D Animation Studio")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 6)
                     Button("Animation Studio") {
                         model.openPortalDebugWindow()
                     }
@@ -416,10 +423,12 @@ struct EdgeBarMenu: View {
             .padding(18)
         }
         .frame(
-            minWidth: inStandaloneWindow ? 520 : 560,
-            idealWidth: inStandaloneWindow ? 580 : 560,
-            minHeight: inStandaloneWindow ? 560 : 632,
-            idealHeight: inStandaloneWindow ? 644 : 632
+            minWidth: inStandaloneWindow ? 500 : 600,
+            idealWidth: inStandaloneWindow ? 640 : 600,
+            maxWidth: inStandaloneWindow ? .infinity : 600,
+            minHeight: inStandaloneWindow ? 520 : 644,
+            idealHeight: inStandaloneWindow ? 660 : 644,
+            maxHeight: inStandaloneWindow ? .infinity : 644
         )
         .onAppear {
             model.refreshLevels()
@@ -452,7 +461,11 @@ struct EdgeBarMenu: View {
 
         VStack(alignment: .leading, spacing: 12) {
             // Top 2-column Bento row: Display Brightness & System Volume
-            HStack(alignment: .top, spacing: 12) {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 240), spacing: 12)],
+                alignment: .leading,
+                spacing: 12
+            ) {
                 EdgeGlassCard {
                     levelControl(
                         title: "Brightness",
@@ -493,7 +506,8 @@ struct EdgeBarMenu: View {
             }
 
             // Bottom 2-column Bento row: Haptics & HUD Preferences
-            HStack(alignment: .top, spacing: 12) {
+            let hStackCols = [GridItem(.adaptive(minimum: 240), spacing: 12)]
+            LazyVGrid(columns: hStackCols, alignment: .leading, spacing: 12) {
                 EdgeGlassCard {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
@@ -555,6 +569,7 @@ struct EdgeBarMenu: View {
                             Text(note)
                                 .font(.caption2)
                                 .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -567,7 +582,11 @@ struct EdgeBarMenu: View {
         @Bindable var settings = settings
 
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 240), spacing: 12)],
+                alignment: .leading,
+                spacing: 12
+            ) {
                 EdgeGlassCard {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -611,7 +630,8 @@ struct EdgeBarMenu: View {
                 Text("Hold ⌥ Option while sliding on trackpad edges for 0.25× micro-precision.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                Spacer()
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
                 Button {
                     settings.swapEdges()
                 } label: {
@@ -622,7 +642,11 @@ struct EdgeBarMenu: View {
                 .controlSize(.small)
             }
 
-            HStack(alignment: .top, spacing: 12) {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 240), spacing: 12)],
+                alignment: .leading,
+                spacing: 12
+            ) {
                 EdgeGlassCard {
                     VStack(alignment: .leading, spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
@@ -670,7 +694,7 @@ struct EdgeBarMenu: View {
                                 }
                             }
                             .labelsHidden()
-                            .frame(width: 148)
+                            .frame(width: 140)
                         }
 
                         Toggle("Global pause hotkey (⌥⌘E)", isOn: $settings.hotkeyEnabled)
@@ -756,7 +780,7 @@ private struct EdgeGlassCard<Content: View>: View {
     var body: some View {
         content()
             .padding(13)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 15, style: .continuous)

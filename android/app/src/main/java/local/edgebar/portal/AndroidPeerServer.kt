@@ -197,7 +197,20 @@ class AndroidPeerServer(
                             val attrs = info.attributes
                             val remoteId = attrs["id"]?.toString(Charsets.UTF_8) ?: return
                             if (remoteId == identity.deviceId) return
-                            val host = info.host?.hostAddress ?: return
+                            val txtIps = attrs["ips"]?.toString(Charsets.UTF_8)
+                                ?.split(',')
+                                ?.map { it.trim() }
+                                ?.filter { it.isNotBlank() }
+                                .orEmpty()
+                            val directIp = (info.host as? java.net.Inet4Address)?.hostAddress
+                            val allIps = buildList {
+                                if (directIp != null) add(directIp)
+                                addAll(txtIps)
+                            }
+                            val host = LanDiscoveryHelper.pickPreferredIp(
+                                allIps,
+                                LanDiscoveryHelper.localLanInterfaces(appContext)
+                            ) ?: info.host?.hostAddress ?: return
                             val wsPort = attrs["ws"]?.toString(Charsets.UTF_8)?.toIntOrNull() ?: info.port
                             val httpPort = attrs["httpPort"]?.toString(Charsets.UTF_8)?.toIntOrNull() ?: wsPort
                             val fp = attrs["fp"]?.toString(Charsets.UTF_8)?.lowercase().orEmpty()

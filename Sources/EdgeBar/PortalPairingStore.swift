@@ -158,6 +158,11 @@ final class PortalPairingStore {
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         let plainToken = bytes.map { String(format: "%02x", $0) }.joined()
         let id = preferredId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? UUID().uuidString
+        let existingArrangement = pairedDevices.first {
+            $0.id == id ||
+            (ed25519Pub?.isEmpty == false && $0.ed25519Pub == ed25519Pub) ||
+            ($0.name == deviceName && $0.effectivePlatform == platform && ($0.ed25519Pub?.isEmpty != false || ed25519Pub?.isEmpty != false))
+        }?.arrangement
         let slotCount = pairedDevices.filter { $0.effectiveArrangement.edge == .left }.count
 
         let record = PairedDeviceRecord(
@@ -171,10 +176,14 @@ final class PortalPairingStore {
             x25519Pub: x25519Pub,
             tlsFingerprint: tlsFingerprint,
             autoAccept: true,
-            arrangement: PortalPeerArrangement(edge: .left, slotOrder: slotCount),
+            arrangement: existingArrangement ?? PortalPeerArrangement(edge: .left, slotOrder: slotCount),
             logicalClock: 1
         )
-        pairedDevices.removeAll { $0.id == id }
+        pairedDevices.removeAll { existing in
+            existing.id == id ||
+            (ed25519Pub?.isEmpty == false && existing.ed25519Pub == ed25519Pub) ||
+            (existing.name == deviceName && existing.effectivePlatform == platform && (existing.ed25519Pub?.isEmpty != false || ed25519Pub?.isEmpty != false))
+        }
         pairedDevices.append(record)
         saveDevices()
         return (record, plainToken)
@@ -273,7 +282,11 @@ final class PortalPairingStore {
         if let data = defaults.data(forKey: Self.devicesKey),
            let decoded = try? JSONDecoder().decode([PairedDeviceRecord].self, from: data),
            !decoded.isEmpty {
-            pairedDevices = decoded
+            let deduped = Self.deduplicateDevices(decoded)
+            pairedDevices = deduped
+            if deduped.count != decoded.count {
+                saveDevices()
+            }
             return
         }
         // Migrate paired devices from legacy EdgeBar bundle identifier when SendWave store is empty.
@@ -282,11 +295,34 @@ final class PortalPairingStore {
            let legacyData = legacy.data(forKey: Self.devicesKey),
            let decoded = try? JSONDecoder().decode([PairedDeviceRecord].self, from: legacyData),
            !decoded.isEmpty {
-            pairedDevices = decoded
+            pairedDevices = Self.deduplicateDevices(decoded)
             saveDevices()
             return
         }
         pairedDevices = []
+    }
+
+    /// Collapses duplicate device records created by repeated QR re-pairings while keeping the latest entry.
+    private static func deduplicateDevices(_ devices: [PairedDeviceRecord]) -> [PairedDeviceRecord] {
+        let sorted = devices.sorted {
+            max($0.lastSeenAt, $0.pairedAt) > max($1.lastSeenAt, $1.pairedAt)
+        }
+        var kept: [PairedDeviceRecord] = []
+        for dev in sorted {
+            let isDuplicate = kept.contains { existing in
+                if existing.id == dev.id { return true }
+                if let eKey = existing.ed25519Pub, let dKey = dev.ed25519Pub, !eKey.isEmpty, !dKey.isEmpty {
+                    return eKey == dKey
+                }
+                return existing.name == dev.name &&
+                    existing.effectivePlatform == dev.effectivePlatform &&
+                    ((existing.ed25519Pub?.isEmpty != false) || (dev.ed25519Pub?.isEmpty != false))
+            }
+            if !isDuplicate {
+                kept.append(dev)
+            }
+        }
+        return kept
     }
 
     private func saveDevices() {

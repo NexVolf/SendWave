@@ -6,6 +6,7 @@ struct PairingQRView: View {
     let status: PortalServerStatus
     @Bindable var pairingStore: PortalPairingStore
     let onRefreshNetwork: () -> Void
+    let onRequestAPKServer: () -> Void
     let onRevokeDevice: (String) -> Void
 
     var body: some View {
@@ -50,56 +51,97 @@ struct PairingQRView: View {
                 }
             }
 
+            if !status.outdatedDevices.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.circle.badge.clock")
+                            .foregroundStyle(.orange)
+                        Text("Update available for \(status.outdatedDevices.joined(separator: ", "))")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
+                    Text("Ask the phone to scan the update QR below, or use the in-app banner.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(.orange.opacity(0.30), lineWidth: 0.75)
+                }
+            }
+
             if status.isRunning, let ip = status.lanIP {
                 VStack(alignment: .leading, spacing: 10) {
                     Picker("", selection: $pairingStore.showAPKQR) {
-                        Text("Pair Peer").tag(false)
-                        Text("Download APK").tag(true)
+                        Text("Pair phone").tag(false)
+                        Text("Update phone").tag(true)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
 
-                    let qrString = pairingStore.showAPKQR
-                        ? "http://\(ip):\(status.apkHttpPort)/sendwave.apk"
-                        : pairPayloadURI(ip: ip)
+                    let downloadPageURL = "http://\(ip):\(status.apkHttpPort)/"
+                    let apkFileName = status.apkVersionName.isEmpty || status.apkVersionName == "unknown"
+                        ? "EdgePortal.apk"
+                        : "EdgePortal-\(status.apkVersionName).apk"
+                    let adbCommand = "adb install -r ~/Downloads/\(apkFileName)"
+                    let qrString = pairingStore.showAPKQR ? downloadPageURL : pairPayloadURI(ip: ip)
 
-                    HStack(alignment: .center, spacing: 18) {
+                    HStack(alignment: .center, spacing: 14) {
                         if let qrImage = generateQRImage(from: qrString) {
                             Image(nsImage: qrImage)
                                 .interpolation(.none)
                                 .resizable()
                                 .scaledToFit()
-                                .frame(width: 146, height: 146)
-                                .padding(9)
+                                .frame(width: 132, height: 132)
+                                .padding(8)
                                 .background(.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
                         }
 
                         VStack(alignment: .leading, spacing: 7) {
-                            Text(pairingStore.showAPKQR ? "Install SendWave Android APK" : "Scan QR in SendWave App")
+                            Text(pairingStore.showAPKQR ? "Pair / Update phone" : "Scan QR in SendWave App")
                                 .font(.system(size: 14, weight: .semibold))
 
                             if pairingStore.showAPKQR {
-                                if status.apkAvailable {
+                                if status.apkAvailable && status.apkServerRunning {
                                     HStack(spacing: 5) {
                                         Circle().fill(.green).frame(width: 7, height: 7)
                                         Text(apkBadgeText)
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(.green)
+                                            .lineLimit(1)
                                     }
                                     .padding(.horizontal, 9)
                                     .padding(.vertical, 3)
                                     .background(.green.opacity(0.14), in: Capsule())
                                 } else {
-                                    Text("APK missing — run package-app.py")
+                                    Text(status.apkAvailable ? "Download server stopped — restart" : "APK missing — run package-app.py")
                                         .font(.caption2)
                                         .foregroundStyle(.orange)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Button("Restart download server") { onRequestAPKServer() }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
                                 }
-                                Text("http://\(ip):\(status.apkHttpPort)/sendwave.apk")
+                                Text(downloadPageURL)
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
+                                Text("USB: \(adbCommand)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if !status.apkSHA256.isEmpty {
+                                    Text("SHA-256: \(String(status.apkSHA256.prefix(16)))…")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.tertiary)
+                                        .help(status.apkSHA256)
+                                }
                             } else {
                                 Text("6-Digit PIN: \(pairingStore.activePairingPin6)")
                                     .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
@@ -107,12 +149,16 @@ struct PairingQRView: View {
                                 Text("Secret: \(pairingStore.activePairingSecret.prefix(16))…")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                                 Text("Control WSS \(ip):\(status.wsPort)  ·  TLS Upload :\(status.httpPort)")
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
                                 Text("Fingerprint: \(String(status.fingerprint.prefix(14)))…")
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
                             }
 
                             HStack(spacing: 8) {
@@ -132,9 +178,21 @@ struct PairingQRView: View {
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
+
+                                if pairingStore.showAPKQR {
+                                    Button {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(adbCommand, forType: .string)
+                                    } label: {
+                                        Label("Copy adb", systemImage: "terminal")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
                             }
                             .padding(.top, 2)
                         }
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     }
 
                     if !status.connectedDevices.isEmpty {
@@ -214,6 +272,10 @@ struct PairingQRView: View {
                 }
             }
         }
+        .onAppear { onRequestAPKServer() }
+        .onChange(of: pairingStore.showAPKQR) { _, showAPK in
+            if showAPK { onRequestAPKServer() }
+        }
     }
 
     private var apkBadgeText: String {
@@ -231,13 +293,18 @@ struct PairingQRView: View {
         var comps = URLComponents()
         comps.scheme = "sendwave"
         comps.host = "pair"
-        comps.queryItems = [
+        var items = [
             URLQueryItem(name: "ip", value: ip),
             URLQueryItem(name: "port", value: "\(status.wsPort)"),
             URLQueryItem(name: "http", value: "\(status.httpPort)"),
             URLQueryItem(name: "secret", value: pairingStore.activePairingSecret),
             URLQueryItem(name: "fp", value: status.fingerprint)
         ]
+        let allIPs = PortalIdentityManager.allLANIPv4s()
+        if allIPs.count > 1 {
+            items.append(URLQueryItem(name: "ips", value: allIPs.joined(separator: ",")))
+        }
+        comps.queryItems = items
         return comps.string ?? ""
     }
 

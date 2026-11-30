@@ -131,6 +131,13 @@ final class EdgeBarModel: PortalServerDelegate {
     func refreshPortalNetwork() {
         Task {
             _ = await portalServer?.refreshNetworkInfo()
+            await portalServer?.ensureAPKHTTPServer()
+        }
+    }
+
+    func ensureAPKServerRunning() {
+        Task {
+            await portalServer?.ensureAPKHTTPServer()
         }
     }
 
@@ -177,12 +184,21 @@ final class EdgeBarModel: PortalServerDelegate {
 
     func portalServerRequestApproval(
         deviceName: String,
-        remoteAddress: String
+        remoteAddress: String,
+        preferredDeviceId: String?,
+        platform: PortalPlatform,
+        ed25519Pub: String?
     ) async -> (record: PairedDeviceRecord, plainToken: String)? {
         selectedTab = .portal
         portalSubTab = .pair
         NSSound(named: "Submarine")?.play()
-        return await pairingStore.requestDeviceApproval(deviceName: deviceName, remoteAddress: remoteAddress)
+        return await pairingStore.requestDeviceApproval(
+            deviceName: deviceName,
+            remoteAddress: remoteAddress,
+            preferredDeviceId: preferredDeviceId,
+            platform: platform,
+            ed25519Pub: ed25519Pub
+        )
     }
 
     func portalServerMaxFileBytes() -> Int64 {

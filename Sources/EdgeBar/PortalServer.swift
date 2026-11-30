@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Darwin
 import EdgeBarCore
 import Foundation
 import Network
@@ -15,8 +16,12 @@ struct PortalServerStatus: Equatable, Sendable {
     var apkVersionCode: Int = 0
     var apkVersionName: String = ""
     var apkSizeBytes: Int64 = 0
+    var apkSHA256: String = ""
+    var apkServerRunning: Bool = false
     var fingerprint: String = ""
     var connectedDevices: [String] = []
+    /// Names of connected peers reporting an older Android build than the hosted APK.
+    var outdatedDevices: [String] = []
     var errorMessage: String?
 }
 
@@ -34,15 +39,37 @@ private struct HostedAPKInfo: Sendable {
     let versionName: String
     let sizeBytes: Int64
     let sha256: String
+    let downloadURL: String?
     /// Path + size + mtime fingerprint; lets the watcher detect rebuilt APKs cheaply.
     let revision: String
+
+    var fileName: String { "EdgePortal-\(versionName).apk" }
+
+    var apkFileURL: String? {
+        guard let downloadURL else { return nil }
+        return downloadURL.hasSuffix("/") ? downloadURL + fileName : downloadURL
+    }
+
+    var versionJSON: [String: Any] {
+        var dict: [String: Any] = [
+            "versionCode": versionCode,
+            "versionName": versionName,
+            "appVersion": versionName,
+            "sizeBytes": sizeBytes,
+            "sha256": sha256
+        ]
+        if let downloadURL { dict["downloadUrl"] = downloadURL }
+        return dict
+    }
 
     var wirePayload: PortalAPKInfoPayload {
         PortalAPKInfoPayload(
             versionCode: versionCode,
             versionName: versionName,
             sizeBytes: sizeBytes,
-            sha256: sha256
+            sha256: sha256,
+            appVersion: versionName,
+            downloadURL: downloadURL
         )
     }
 }
@@ -52,7 +79,13 @@ protocol PortalServerDelegate: AnyObject, Sendable {
     func portalServerDidUpdateStatus(_ status: PortalServerStatus)
     func portalServerAuthenticateToken(_ token: String) -> PairedDeviceRecord?
     func portalServerIsValidPairingSecret(_ secret: String) -> Bool
-    func portalServerRequestApproval(deviceName: String, remoteAddress: String) async -> (record: PairedDeviceRecord, plainToken: String)?
+    func portalServerRequestApproval(
+        deviceName: String,
+        remoteAddress: String,
+        preferredDeviceId: String?,
+        platform: PortalPlatform,
+        ed25519Pub: String?
+    ) async -> (record: PairedDeviceRecord, plainToken: String)?
     func portalServerMaxFileBytes() -> Int64
     func portalServerSaveDirectory() -> URL
     func portalServerPreferredEdge() -> PortalEdge
@@ -82,6 +115,8 @@ actor PortalServer {
     private static let preferredApkHttpPort: UInt16 = 51723
     private static let preferredHttpsPort: UInt16 = 51724
     private static let preferredWssPort: UInt16 = 51725
+    private static let discoveryUdpPort: UInt16 = 51726
+    private static let apkIdleTimeout: TimeInterval = 10 * 60
     /// Larger reads mean fewer Network.framework callbacks per megabyte.
     private static let transferChunkSize = 256 * 1024
 
@@ -89,6 +124,8 @@ actor PortalServer {
         let id: UUID
         var deviceId: String?
         var deviceName: String?
+        var appVersion: String?
+        var versionCode: Int?
         let connection: NWConnection
     }
 
@@ -107,9 +144,13 @@ actor PortalServer {
     private var wsListener: NWListener?
     private var httpListener: NWListener?
     private var apkHttpListener: NWListener?
+    private var udpDiscovery: PortalUDPDiscoveryResponder?
     private var pathMonitor: NWPathMonitor?
     private var apkWatchTask: Task<Void, Never>?
+    private var apkIdleTask: Task<Void, Never>?
+    private var lastAPKDownloadAt = Date()
     private var hostedAPK: HostedAPKInfo?
+    private var lastKnownLANIPs: [String] = []
     private var sessions: [UUID: SessionEntry] = [:]
     private var pendingDrags: [String: PendingDrag] = [:]
     private var status = PortalServerStatus()
@@ -122,7 +163,9 @@ actor PortalServer {
         guard wsListener == nil else { return }
 
         do {
-            let lanIP = PortalIdentityManager.primaryLANIPv4()
+            let lanIPs = PortalIdentityManager.allLANIPv4s()
+            let lanIP = lanIPs.first
+            self.lastKnownLANIPs = lanIPs
             let loadedIdentity = try PortalIdentityManager.loadOrCreateIdentity(lanIP: lanIP)
             self.identity = loadedIdentity
 
@@ -132,18 +175,12 @@ actor PortalServer {
                 return
             }
 
-            // 1. Plain LAN HTTP listener dedicated ONLY to GET / and GET /edgeportal.apk (read-only bootstrap).
-            let apkParams = NWParameters.tcp
-            let (apkListener, apkPort) = try await startListenerWithPreferredPort(
-                preferred: Self.preferredApkHttpPort,
-                params: apkParams
-            ) { [weak self] conn in
-                Task { await self?.acceptHTTPConnection(conn, apkOnly: true) }
-            }
-            self.apkHttpListener = apkListener
+            // 1. Plain LAN HTTP listener dedicated ONLY to the versioned APK, its checksum, and the download page.
+            let apkPort = try await startAPKHTTPListener()
 
-            // 2. Pinned TLS HTTPS listener for streaming PUT /upload (and HTTPS GET /edgeportal.apk).
+            // 2. Pinned TLS HTTPS listener for uploads and paired-phone version polling.
             let httpsParams = NWParameters(tls: httpTLS, tcp: .init())
+            httpsParams.includePeerToPeer = true
             let (httpsListener, httpPort) = try await startListenerWithPreferredPort(
                 preferred: Self.preferredHttpsPort,
                 params: httpsParams
@@ -154,28 +191,18 @@ actor PortalServer {
 
             // 3. Pinned TLS WebSocket listener + Bonjour `_edgeportal._tcp`.
             let wsParams = NWParameters(tls: wsTLS, tcp: .init())
+            wsParams.includePeerToPeer = true
             let wsOptions = NWProtocolWebSocket.Options()
             wsOptions.autoReplyPing = true
             wsOptions.maximumMessageSize = 2 * 1024 * 1024
             wsParams.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
             let idInfo = await delegate?.portalServerLocalIdentityInfo()
-            var txt = NWTXTRecord()
-            txt["httpPort"] = "\(httpPort)"
-            txt["fp"] = loadedIdentity.sha256Fingerprint
-            txt["v"] = "\(PortalProtocolVersion.current)"
-            if let idInfo {
-                txt["id"] = idInfo.deviceId
-                txt["pf"] = PortalPlatform.mac.rawValue
-                let edHash = SHA256.hash(data: Data(idInfo.ed25519Pub.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-                txt["ed"] = edHash
-            }
-            let serviceName = idInfo?.name ?? Host.current().localizedName ?? "SendWave Mac"
-            let bonjourService = NWListener.Service(
-                name: serviceName,
-                type: "_edgeportal._tcp",
-                domain: nil,
-                txtRecord: txt
+            let bonjourService = makeBonjourService(
+                httpPort: httpPort,
+                fingerprint: loadedIdentity.sha256Fingerprint,
+                idInfo: idInfo,
+                ips: lanIPs
             )
 
             let (ws, wsPort) = try await startListenerWithPreferredPort(
@@ -193,11 +220,13 @@ actor PortalServer {
                 wsPort: wsPort,
                 httpPort: httpPort,
                 apkHttpPort: apkPort,
+                apkServerRunning: true,
                 fingerprint: loadedIdentity.sha256Fingerprint,
                 connectedDevices: currentConnectedDeviceNames(),
                 errorMessage: nil
             )
             self.status = newStatus
+            await startUDPDiscoveryResponder()
             await notifyStatus(newStatus)
             startPathMonitor()
             startAPKWatch()
@@ -210,8 +239,12 @@ actor PortalServer {
     func stop() {
         pathMonitor?.cancel()
         pathMonitor = nil
+        udpDiscovery?.stop()
+        udpDiscovery = nil
         apkWatchTask?.cancel()
         apkWatchTask = nil
+        apkIdleTask?.cancel()
+        apkIdleTask = nil
         wsListener?.cancel()
         httpListener?.cancel()
         apkHttpListener?.cancel()
@@ -228,9 +261,24 @@ actor PortalServer {
     }
 
     func refreshNetworkInfo() async -> PortalServerStatus {
-        status.lanIP = PortalIdentityManager.primaryLANIPv4()
+        let lanIPs = PortalIdentityManager.allLANIPv4s()
+        status.lanIP = lanIPs.first
         status.connectedDevices = currentConnectedDeviceNames()
+        if lanIPs != lastKnownLANIPs {
+            lastKnownLANIPs = lanIPs
+            if let wsListener, let identity {
+                let idInfo = await delegate?.portalServerLocalIdentityInfo()
+                wsListener.service = makeBonjourService(
+                    httpPort: status.httpPort,
+                    fingerprint: identity.sha256Fingerprint,
+                    idInfo: idInfo,
+                    ips: lanIPs
+                )
+            }
+            await updateUDPDiscoveryPayload()
+        }
         await refreshHostedAPK(broadcast: false)
+        await refreshOutdatedDevices()
         await notifyStatus(status)
         return status
     }
@@ -255,6 +303,80 @@ actor PortalServer {
         }
         monitor.start(queue: DispatchQueue(label: "local.edgebar.portal.path"))
         pathMonitor = monitor
+    }
+
+    // MARK: - LAN APK download server lifecycle
+
+    /// Starts (or restarts) the plain-HTTP APK bootstrap listener. It is deliberately
+    /// separate from the TLS/WebSocket listeners so it can idle out on its own.
+    @discardableResult
+    private func startAPKHTTPListener() async throws -> UInt16 {
+        if let apkHttpListener {
+            return apkHttpListener.port?.rawValue ?? status.apkHttpPort
+        }
+        let params = NWParameters.tcp
+        let (listener, boundPort) = try await startListenerWithPreferredPort(
+            preferred: Self.preferredApkHttpPort,
+            params: params
+        ) { [weak self] conn in
+            Task { await self?.acceptHTTPConnection(conn, apkOnly: true) }
+        }
+        apkHttpListener = listener
+        lastAPKDownloadAt = Date()
+        status.apkHttpPort = boundPort
+        status.apkServerRunning = true
+        scheduleAPKIdleTimer()
+        return boundPort
+    }
+
+    /// Public entry point for the Pair / Update phone UI; restarts after idle shutdown.
+    func ensureAPKHTTPServer() async {
+        guard apkHttpListener == nil else { return }
+        do {
+            let port = try await startAPKHTTPListener()
+            status.apkHttpPort = port
+            status.apkServerRunning = true
+            await refreshHostedAPK(broadcast: false)
+            await notifyStatus(status)
+        } catch {
+            status.errorMessage = "APK server failed: \(error.localizedDescription)"
+            await notifyStatus(status)
+        }
+    }
+
+    private func scheduleAPKIdleTimer() {
+        apkIdleTask?.cancel()
+        apkIdleTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled else { break }
+                let elapsed = await self.apkIdleElapsed()
+                if elapsed >= Self.apkIdleTimeout {
+                    await self.stopAPKHTTPServerForIdle()
+                    break
+                }
+            }
+        }
+    }
+
+    private func apkIdleElapsed() -> TimeInterval {
+        Date().timeIntervalSince(lastAPKDownloadAt)
+    }
+
+    private func noteAPKDownload() {
+        lastAPKDownloadAt = Date()
+        scheduleAPKIdleTimer()
+    }
+
+    private func stopAPKHTTPServerForIdle() async {
+        apkHttpListener?.cancel()
+        apkHttpListener = nil
+        apkIdleTask = nil
+        status.apkHttpPort = 0
+        status.apkServerRunning = false
+        await refreshHostedAPK(broadcast: false)
+        await notifyStatus(status)
     }
 
     private func startListenerWithPreferredPort(
@@ -335,7 +457,14 @@ actor PortalServer {
         }
 
         let sessionID = UUID()
-        sessions[sessionID] = SessionEntry(id: sessionID, deviceId: nil, deviceName: nil, connection: connection)
+        sessions[sessionID] = SessionEntry(
+            id: sessionID,
+            deviceId: nil,
+            deviceName: nil,
+            appVersion: nil,
+            versionCode: nil,
+            connection: connection
+        )
 
         let queue = DispatchQueue(label: "local.edgebar.portal.ws.\(sessionID.uuidString)")
         connection.stateUpdateHandler = { [weak self] state in
@@ -506,7 +635,10 @@ actor PortalServer {
         if let existing = await delegate.portalServerAuthenticateToken(payload.token) {
             sessions[sessionID]?.deviceId = existing.id
             sessions[sessionID]?.deviceName = existing.name
+            sessions[sessionID]?.appVersion = payload.appVersion
+            sessions[sessionID]?.versionCode = payload.versionCode
             await refreshHostedAPK(broadcast: false)
+            await refreshOutdatedDevices()
             let ack = PortalMessage.helloAck(
                 PortalHelloAckPayload(
                     accepted: true,
@@ -529,11 +661,17 @@ actor PortalServer {
             let remote = remoteHostString(connection)
             if let issued = await delegate.portalServerRequestApproval(
                 deviceName: payload.deviceName,
-                remoteAddress: remote
+                remoteAddress: remote,
+                preferredDeviceId: payload.deviceId,
+                platform: payload.platform ?? .android,
+                ed25519Pub: payload.ed25519Pub
             ) {
                 sessions[sessionID]?.deviceId = issued.record.id
                 sessions[sessionID]?.deviceName = issued.record.name
+                sessions[sessionID]?.appVersion = payload.appVersion
+                sessions[sessionID]?.versionCode = payload.versionCode
                 await refreshHostedAPK(broadcast: false)
+                await refreshOutdatedDevices()
                 let ack = PortalMessage.helloAck(
                     PortalHelloAckPayload(
                         accepted: true,
@@ -700,49 +838,83 @@ actor PortalServer {
             }
         }
 
-        if method == "GET" && path == "/" {
-            let html = """
-            <!doctype html>
-            <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-            <title>SendWave</title>
-            <style>body{font-family:-apple-system,sans-serif;background:#f2f2f7;color:#1c1c1e;padding:28px;max-width:480px;margin:auto}
-            .card{background:#fff;border-radius:24px;padding:22px;box-shadow:0 6px 24px rgba(0,0,0,0.08)}
-            a.btn{display:inline-block;padding:13px 22px;background:#007aff;color:#fff;text-decoration:none;border-radius:999px;font-weight:600;margin-top:14px}
-            code{background:#e5e5ea;padding:2px 6px;border-radius:6px;word-break:break-all}</style></head>
-            <body><div class="card"><h2>SendWave Android App</h2>
-            <p>Download and install the SendWave APK to pair with this Mac.</p>
-            <a class="btn" href="/sendwave.apk">Download SendWave.apk</a>
-            <p style="color:#6e6e73;font-size:13px;margin-top:20px">SHA-256 TLS pin:<br><code>\(identity?.sha256Fingerprint ?? "")</code></p>
-            </div></body></html>
-            """
-            await sendHTTPResponse(status: "200 OK", contentType: "text/html; charset=utf-8", body: html, connection: connection)
-            return
-        }
+        await refreshHostedAPK(broadcast: false)
 
-        if (method == "GET" || method == "HEAD") && (path == "/sendwave.apk" || path == "/edgeportal.apk" || path == "/apk") {
-            await serveAPK(over: connection, headOnly: method == "HEAD")
-            return
-        }
-
-        guard !apkOnly else {
+        // Plain HTTP listener: ONLY the download page, the exact versioned APK,
+        // and its checksum file. Everything else returns 404.
+        if apkOnly {
+            guard let apk = hostedAPK, !apk.sha256.isEmpty else {
+                await sendHTTPResponse(status: "404 Not Found", body: "APK unavailable", connection: connection)
+                return
+            }
+            let apkPath = "/\(apk.fileName)"
+            if method == "GET" && path == "/" {
+                await sendHTTPResponse(
+                    status: "200 OK",
+                    contentType: "text/html; charset=utf-8",
+                    body: apkDownloadPage(apk: apk),
+                    connection: connection
+                )
+                return
+            }
+            if (method == "GET" || method == "HEAD") && path == apkPath {
+                if method == "GET" { noteAPKDownload() }
+                await serveAPK(over: connection, headOnly: method == "HEAD", fileName: apk.fileName)
+                return
+            }
+            if method == "GET" && path == "\(apkPath).sha256" {
+                await sendHTTPResponse(
+                    status: "200 OK",
+                    body: "\(apk.sha256)  \(apk.fileName)\n",
+                    connection: connection
+                )
+                return
+            }
             await sendHTTPResponse(status: "404 Not Found", body: "Not found", connection: connection)
             return
+        }
+
+        // Pinned HTTPS listener keeps the versioned page/APK plus legacy paths for
+        // already-paired phones, and exposes the paired-phone version endpoint.
+        if method == "GET" && path == "/" {
+            let body: String
+            if let apk = hostedAPK {
+                body = apkDownloadPage(apk: apk)
+            } else {
+                body = "<!doctype html><title>SendWave</title><p>APK unavailable.</p>"
+            }
+            await sendHTTPResponse(status: "200 OK", contentType: "text/html; charset=utf-8", body: body, connection: connection)
+            return
+        }
+
+        if (method == "GET" || method == "HEAD") {
+            let versionedPaths = hostedAPK.map { ["/\($0.fileName)", "/\($0.fileName).sha256"] } ?? []
+            if versionedPaths.contains(path) {
+                if path.hasSuffix(".sha256"), method == "GET", let apk = hostedAPK {
+                    await sendHTTPResponse(status: "200 OK", body: "\(apk.sha256)  \(apk.fileName)\n", connection: connection)
+                } else if let apk = hostedAPK {
+                    if method == "GET" { noteAPKDownload() }
+                    await serveAPK(over: connection, headOnly: method == "HEAD", fileName: apk.fileName)
+                } else {
+                    await sendHTTPResponse(status: "404 Not Found", body: "APK unavailable", connection: connection)
+                }
+                return
+            }
+            if path == "/sendwave.apk" || path == "/edgeportal.apk" || path == "/apk" {
+                if method == "GET" { noteAPKDownload() }
+                await serveAPK(over: connection, headOnly: method == "HEAD", fileName: hostedAPK?.fileName ?? "SendWave.apk")
+                return
+            }
         }
 
         // Pinned HTTPS metadata endpoint: the phone checks this on launch/resume and
         // as a fallback if a WebSocket apk_update push was missed.
         if method == "GET" && (path == "/sendwave/version" || path == "/edgeportal/version" || path == "/version") {
-            await refreshHostedAPK(broadcast: false)
             guard let apk = hostedAPK, !apk.sha256.isEmpty else {
                 await sendHTTPResponse(status: "404 Not Found", body: "APK unavailable", connection: connection)
                 return
             }
-            let payload = try? JSONSerialization.data(withJSONObject: [
-                "versionCode": apk.versionCode,
-                "versionName": apk.versionName,
-                "sizeBytes": apk.sizeBytes,
-                "sha256": apk.sha256
-            ])
+            let payload = try? JSONSerialization.data(withJSONObject: apk.versionJSON)
             let body = payload.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
             await sendHTTPResponse(status: "200 OK", contentType: "application/json", body: body, connection: connection)
             return
@@ -952,7 +1124,31 @@ actor PortalServer {
         }
     }
 
-    private func serveAPK(over connection: NWConnection, headOnly: Bool) async {
+    private func apkDownloadPage(apk: HostedAPKInfo) -> String {
+        let pageURL = apk.downloadURL ?? "http://\(status.lanIP ?? "127.0.0.1"):\(status.apkHttpPort)/"
+        let fileURL = apk.apkFileURL ?? "\(pageURL)\(apk.fileName)"
+        return """
+        <!doctype html>
+        <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>SendWave Android Update</title>
+        <style>body{font-family:-apple-system,sans-serif;background:#f2f2f7;color:#1c1c1e;padding:28px;max-width:480px;margin:auto}
+        .card{background:#fff;border-radius:24px;padding:22px;box-shadow:0 6px 24px rgba(0,0,0,0.08)}
+        a.btn{display:inline-block;padding:13px 22px;background:#007aff;color:#fff;text-decoration:none;border-radius:999px;font-weight:600;margin-top:14px}
+        code{background:#e5e5ea;padding:3px 6px;border-radius:6px;word-break:break-all;font-size:12px}
+        li{font-size:13px;color:#6e6e73;margin-bottom:5px}</style></head>
+        <body><div class="card">
+        <h2>SendWave / EdgePortal \(apk.versionName)</h2>
+        <p>Install this build on your Android phone, then open the app. Pairing is kept.</p>
+        <a class="btn" href="/\(apk.fileName)">Download \(apk.fileName)</a>
+        <ol><li>Tap the downloaded file.</li><li>Allow “Install unknown apps” once if asked.</li><li>Tap Update / Install, then open the app.</li></ol>
+        <p style="color:#6e6e73;font-size:13px;margin-top:14px">SHA-256<br><code>\(apk.sha256)</code></p>
+        <p style="color:#6e6e73;font-size:12px">Direct URL<br><code>\(fileURL)</code></p>
+        <p style="color:#6e6e73;font-size:12px">This page<br><code>\(pageURL)</code></p>
+        </div></body></html>
+        """
+    }
+
+    private func serveAPK(over connection: NWConnection, headOnly: Bool, fileName: String) async {
         guard let apkURL = locateBundledAPK(),
               let attrs = try? FileManager.default.attributesOfItem(atPath: apkURL.path),
               let fileSize = attrs[.size] as? Int64,
@@ -965,7 +1161,8 @@ actor PortalServer {
             return
         }
 
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Disposition: attachment; filename=\"SendWave.apk\"\r\nContent-Length: \(fileSize)\r\nConnection: close\r\n\r\n"
+        let safeFileName = fileName.replacingOccurrences(of: "\"", with: "")
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Disposition: attachment; filename=\"\(safeFileName)\"\r\nContent-Length: \(fileSize)\r\nConnection: close\r\n\r\n"
         if headOnly {
             try? handle.close()
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -1001,20 +1198,36 @@ actor PortalServer {
     }
 
     private func locateBundledAPK() -> URL? {
-        var candidates = [
-            URL(fileURLWithPath: "/Users/silenx/Downloads/EdgeBar-main/android/app/build/outputs/apk/release/app-release.apk"),
-            URL(fileURLWithPath: "/Users/silenx/Downloads/EdgeBar-main/android/app/build/outputs/apk/debug/app-debug.apk")
-        ]
+        var bundled: [URL] = []
+        if let resources = Bundle.main.resourceURL,
+           let names = try? FileManager.default.contentsOfDirectory(atPath: resources.path) {
+            for name in names where name.hasPrefix("EdgePortal-") && name.hasSuffix(".apk") {
+                bundled.append(resources.appendingPathComponent(name))
+            }
+        }
         if let bundledSendWave = Bundle.main.url(forResource: "SendWave", withExtension: "apk") {
-            candidates.append(bundledSendWave)
+            bundled.append(bundledSendWave)
         }
         if let bundledLegacy = Bundle.main.url(forResource: "EdgePortal", withExtension: "apk") {
-            candidates.append(bundledLegacy)
+            bundled.append(bundledLegacy)
         }
 
-        // Always pick the newest APK across bundled resources and Gradle outputs so the QR link
-        // and in-app updater immediately serve freshly built APKs.
-        return candidates
+        let existingBundled = bundled.filter { FileManager.default.fileExists(atPath: $0.path) }
+        if let bundledAPK = existingBundled.max(by: { Self.modificationDate(of: $0) < Self.modificationDate(of: $1) }) {
+            return bundledAPK
+        }
+
+        // Development fallback derived from this source file at compile time; the
+        // installed app uses only its own bundled resources above.
+        let sourceRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let devCandidates = [
+            sourceRoot.appendingPathComponent("android/app/build/outputs/apk/release/app-release.apk"),
+            sourceRoot.appendingPathComponent("android/app/build/outputs/apk/debug/app-debug.apk")
+        ]
+        return devCandidates
             .filter { FileManager.default.fileExists(atPath: $0.path) }
             .max { Self.modificationDate(of: $0) < Self.modificationDate(of: $1) }
     }
@@ -1108,7 +1321,16 @@ actor PortalServer {
             return
         }
         let metadataURL = apkURL.deletingLastPathComponent().appendingPathComponent("edgeportal-apk.json")
-        let revision = "\(apkURL.path)|\(fileSize)|\(Self.modificationDate(of: apkURL).timeIntervalSince1970)|\(Self.modificationDate(of: metadataURL).timeIntervalSince1970)"
+        let downloadURL: String? = status.apkHttpPort > 0
+            ? "http://\(status.lanIP ?? "127.0.0.1"):\(status.apkHttpPort)/"
+            : nil
+        let revision = [
+            apkURL.path,
+            "\(fileSize)",
+            "\(Self.modificationDate(of: apkURL).timeIntervalSince1970)",
+            "\(Self.modificationDate(of: metadataURL).timeIntervalSince1970)",
+            downloadURL ?? "no-http"
+        ].joined(separator: "|")
         guard hostedAPK?.revision != revision else { return }
         guard let sha = Self.sha256(of: apkURL), !sha.isEmpty else { return }
 
@@ -1118,6 +1340,7 @@ actor PortalServer {
             versionName: versionName,
             sizeBytes: fileSize,
             sha256: sha,
+            downloadURL: downloadURL,
             revision: revision
         )
         let isChange = hostedAPK != nil
@@ -1127,6 +1350,8 @@ actor PortalServer {
         status.apkVersionCode = info.versionCode
         status.apkVersionName = info.versionName
         status.apkSizeBytes = info.sizeBytes
+        status.apkSHA256 = info.sha256
+        await refreshOutdatedDevices()
         await notifyStatus(status)
 
         if broadcast && isChange {
@@ -1134,6 +1359,33 @@ actor PortalServer {
             for entry in sessions.values where entry.deviceId != nil {
                 await send(update, over: entry.connection)
             }
+        }
+    }
+
+    /// Shows “Update available for <device>” in the Mac UI when a connected peer
+    /// reports an older Android versionCode than the bundled APK.
+    private func refreshOutdatedDevices() async {
+        guard let apk = hostedAPK, apk.versionCode > 0 else {
+            if !status.outdatedDevices.isEmpty {
+                status.outdatedDevices = []
+                await notifyStatus(status)
+            }
+            return
+        }
+        let outdated = sessions.values.compactMap { entry -> String? in
+            guard let name = entry.deviceName, entry.deviceId != nil else { return nil }
+            if let code = entry.versionCode, code > 0 {
+                return code < apk.versionCode ? name : nil
+            }
+            if let appVersion = entry.appVersion, !appVersion.isEmpty {
+                return appVersion != apk.versionName ? name : nil
+            }
+            return nil
+        }
+        let unique = Array(Set(outdated)).sorted()
+        if status.outdatedDevices != unique {
+            status.outdatedDevices = unique
+            await notifyStatus(status)
         }
     }
 
@@ -1170,5 +1422,169 @@ actor PortalServer {
         let ext = (fileName as NSString).pathExtension.uppercased()
         if !ext.isEmpty && ext.count <= 5 { return ext }
         return mime.split(separator: "/").last.map { String($0).uppercased() } ?? "FILE"
+    }
+
+    private func makeBonjourService(
+        httpPort: UInt16,
+        fingerprint: String,
+        idInfo: (deviceId: String, name: String, ed25519Pub: String, caps: PortalDeviceCapabilities)?,
+        ips: [String]
+    ) -> NWListener.Service {
+        var txt = NWTXTRecord()
+        txt["httpPort"] = "\(httpPort)"
+        txt["fp"] = fingerprint
+        txt["v"] = "\(PortalProtocolVersion.current)"
+        if !ips.isEmpty {
+            txt["ips"] = String(ips.joined(separator: ",").prefix(200))
+        }
+        if let idInfo {
+            txt["id"] = idInfo.deviceId
+            txt["pf"] = PortalPlatform.mac.rawValue
+            let edHash = SHA256.hash(data: Data(idInfo.ed25519Pub.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+            txt["ed"] = edHash
+        }
+        let serviceName = idInfo?.name ?? Host.current().localizedName ?? "SendWave Mac"
+        return NWListener.Service(
+            name: serviceName,
+            type: "_edgeportal._tcp",
+            domain: nil,
+            txtRecord: txt
+        )
+    }
+
+    private func startUDPDiscoveryResponder() async {
+        guard udpDiscovery == nil else {
+            await updateUDPDiscoveryPayload()
+            return
+        }
+        let responder = PortalUDPDiscoveryResponder(port: Self.discoveryUdpPort)
+        responder.start()
+        udpDiscovery = responder
+        await updateUDPDiscoveryPayload()
+    }
+
+    private func updateUDPDiscoveryPayload() async {
+        guard let udpDiscovery, let identity else { return }
+        let idInfo = await delegate?.portalServerLocalIdentityInfo()
+        let obj: [String: Any] = [
+            "type": "sendwave_discover_ack",
+            "id": idInfo?.deviceId ?? "",
+            "name": idInfo?.name ?? Host.current().localizedName ?? "SendWave Mac",
+            "wsPort": Int(status.wsPort),
+            "httpPort": Int(status.httpPort),
+            "fp": identity.sha256Fingerprint,
+            "ips": lastKnownLANIPs
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: obj) {
+            udpDiscovery.updateReplyData(data)
+        }
+    }
+}
+
+/// Lightweight LAN UDP responder so phones on hotspots or multicast-restricted Wi-Fi
+/// can discover this Mac even when mDNS/Bonjour fails.
+private final class PortalUDPDiscoveryResponder: @unchecked Sendable {
+    private let port: UInt16
+    private let queue = DispatchQueue(label: "local.edgebar.portal.udp.discover")
+    private var fd: Int32 = -1
+    private var readSource: DispatchSourceRead?
+    private var replyData = Data()
+
+    init(port: UInt16) {
+        self.port = port
+    }
+
+    func updateReplyData(_ data: Data) {
+        queue.async {
+            self.replyData = data
+        }
+    }
+
+    func start() {
+        queue.async { [self] in
+            guard self.fd < 0 else { return }
+            let sock = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+            guard sock >= 0 else { return }
+
+            var reuse: Int32 = 1
+            setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &reuse, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &reuse, socklen_t(MemoryLayout<Int32>.size))
+
+            let flags = fcntl(sock, F_GETFL, 0)
+            if flags >= 0 {
+                _ = fcntl(sock, F_SETFL, flags | O_NONBLOCK)
+            }
+
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = self.port.bigEndian
+            addr.sin_addr = in_addr(s_addr: INADDR_ANY.bigEndian)
+
+            let bound = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard bound == 0 else {
+                Darwin.close(sock)
+                return
+            }
+
+            self.fd = sock
+            let source = DispatchSource.makeReadSource(fileDescriptor: sock, queue: self.queue)
+            source.setEventHandler { [weak self] in
+                self?.drainPackets()
+            }
+            source.setCancelHandler { [sock] in
+                Darwin.close(sock)
+            }
+            self.readSource = source
+            source.resume()
+        }
+    }
+
+    func stop() {
+        queue.async {
+            self.readSource?.cancel()
+            self.readSource = nil
+            self.fd = -1
+        }
+    }
+
+    private func drainPackets() {
+        guard fd >= 0 else { return }
+        var buf = [UInt8](repeating: 0, count: 1024)
+        while true {
+            var sender = sockaddr_in()
+            var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let received = withUnsafeMutablePointer(to: &sender) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.recvfrom(fd, &buf, buf.count, 0, $0, &senderLen)
+                }
+            }
+            if received <= 0 { break }
+            let packet = Data(buf.prefix(received))
+            guard let text = String(data: packet, encoding: .utf8),
+                  text.hasPrefix("SENDWAVE_DISCOVER"),
+                  !replyData.isEmpty else {
+                continue
+            }
+            var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            var addrCopy = sender.sin_addr
+            if inet_ntop(AF_INET, &addrCopy, &ipBuf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                let utf8Bytes = ipBuf.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
+                let senderIP = String(decoding: utf8Bytes, as: UTF8.self)
+                guard PortalIdentityManager.isLANHost(senderIP) else { continue }
+            }
+            _ = replyData.withUnsafeBytes { rawBuf in
+                withUnsafePointer(to: &sender) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        Darwin.sendto(fd, rawBuf.baseAddress, replyData.count, 0, $0, senderLen)
+                    }
+                }
+            }
+        }
     }
 }

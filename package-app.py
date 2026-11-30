@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build, package, and optionally install EdgeBar + bundled EdgePortal Android APK."""
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -168,6 +170,49 @@ def resolve_android_env() -> tuple[dict[str, str], Path | None]:
     return env, sdk_root
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        for chunk in iter(lambda: handle.read(64 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def apk_version(root: Path, apk_path: Path | None) -> str:
+    if apk_path is not None:
+        meta = apk_path.parent / 'edgeportal-apk.json'
+        if meta.exists():
+            try:
+                data = json.loads(meta.read_text())
+                name = str(data.get('versionName', '')).strip()
+                if name:
+                    return name
+            except (ValueError, OSError):
+                pass
+    gradle = root / 'android/app/build.gradle.kts'
+    if gradle.exists():
+        for line in gradle.read_text().splitlines():
+            if 'versionName' in line and '=' in line:
+                return line.split('=', 1)[1].strip().strip('"').strip("'")
+    return '0.5.1'
+
+
+def stage_apk_for_distribution(root: Path, apk_path: Path | None) -> tuple[str, str, Path | None]:
+    version = apk_version(root, apk_path)
+    versioned_name = f'EdgePortal-{version}.apk'
+    dist = root / 'dist'
+    dist.mkdir(exist_ok=True)
+    if apk_path is None or not apk_path.exists():
+        return version, versioned_name, None
+    checksum = sha256_file(apk_path)
+    target = dist / versioned_name
+    shutil.copy2(apk_path, target)
+    (dist / f'{versioned_name}.sha256').write_text(f'{checksum}  {versioned_name}\n')
+    print(f'Dist APK: {target}')
+    print(f'Dist checksum: {dist / (versioned_name + ".sha256")}')
+    return version, versioned_name, target
+
+
 def build_android_apk(root: Path, release_apk: bool, reuse_apk: bool = False) -> Path | None:
     android_dir = root / 'android'
     gradlew = android_dir / 'gradlew'
@@ -215,6 +260,7 @@ def build_and_package(
     apk_path: Path | None = None
     if not skip_apk:
         apk_path = build_android_apk(root, release_apk=not debug_apk, reuse_apk=reuse_apk)
+    version, versioned_apk_name, dist_apk = stage_apk_for_distribution(root, apk_path)
 
     build = root / '.build' / config
     app = root.parent / 'SendWave.app'
@@ -257,12 +303,17 @@ def build_and_package(
     if metal_file.exists():
         shutil.copy2(metal_file, resources / metal_file.name)
     if apk_path is not None:
+        shutil.copy2(apk_path, resources / versioned_apk_name)
         shutil.copy2(apk_path, resources / 'SendWave.apk')
-        print(f'Bundled APK: {resources / "SendWave.apk"}')
+        print(f'Bundled APK: {resources / versioned_apk_name}')
         apk_meta = apk_path.parent / 'edgeportal-apk.json'
         if apk_meta.exists():
             shutil.copy2(apk_meta, resources / 'edgeportal-apk.json')
             print(f'Bundled APK metadata: {resources / "edgeportal-apk.json"}')
+        if dist_apk is not None:
+            checksum_file = dist_apk.parent / f'{versioned_apk_name}.sha256'
+            if checksum_file.exists():
+                shutil.copy2(checksum_file, resources / checksum_file.name)
 
     win_dir = root / 'windows/SendWave.Win'
     if win_dir.exists():
@@ -276,8 +327,8 @@ def build_and_package(
         CFBundleExecutable='SendWave',
         CFBundleIdentifier='local.sendwave.app',
         CFBundlePackageType='APPL',
-        CFBundleShortVersionString='0.5.0',
-        CFBundleVersion='8',
+        CFBundleShortVersionString='0.5.1',
+        CFBundleVersion='9',
         LSMinimumSystemVersion='15.0',
         LSUIElement=True,
         NSHighResolutionCapable=True,

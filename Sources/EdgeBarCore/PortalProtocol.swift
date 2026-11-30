@@ -45,6 +45,9 @@ public struct PortalHelloPayload: Equatable, Codable, Sendable {
     public let caps: PortalDeviceCapabilities?
     public let protocolVersion: Int?
     public let authSig: String?
+    /// Optional app version reporting. Older peers omit these fields; Codable ignores them.
+    public let appVersion: String?
+    public let versionCode: Int?
 
     public init(
         deviceName: String,
@@ -54,7 +57,9 @@ public struct PortalHelloPayload: Equatable, Codable, Sendable {
         ed25519Pub: String? = nil,
         caps: PortalDeviceCapabilities? = nil,
         protocolVersion: Int? = nil,
-        authSig: String? = nil
+        authSig: String? = nil,
+        appVersion: String? = nil,
+        versionCode: Int? = nil
     ) {
         self.deviceName = deviceName
         self.token = token
@@ -64,6 +69,8 @@ public struct PortalHelloPayload: Equatable, Codable, Sendable {
         self.caps = caps
         self.protocolVersion = protocolVersion
         self.authSig = authSig
+        self.appVersion = appVersion
+        self.versionCode = versionCode
     }
 }
 
@@ -536,12 +543,30 @@ public struct PortalAPKInfoPayload: Equatable, Codable, Sendable {
     public let versionName: String
     public let sizeBytes: Int64
     public let sha256: String
+    /// Same value as versionName, spelled as the protocol field requested by clients.
+    public let appVersion: String?
+    /// Plain HTTP download page URL for browsers and QR scans.
+    public let downloadURL: String?
 
-    public init(versionCode: Int, versionName: String, sizeBytes: Int64, sha256: String) {
+    public init(
+        versionCode: Int,
+        versionName: String,
+        sizeBytes: Int64,
+        sha256: String,
+        appVersion: String? = nil,
+        downloadURL: String? = nil
+    ) {
         self.versionCode = versionCode
         self.versionName = versionName
         self.sizeBytes = sizeBytes
         self.sha256 = sha256
+        self.appVersion = appVersion
+        self.downloadURL = downloadURL
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case versionCode, versionName, sizeBytes, sha256, appVersion
+        case downloadURL = "downloadUrl"
     }
 }
 
@@ -733,6 +758,8 @@ public enum PortalCodec {
             if let caps = p.caps { dict["caps"] = encodeCodableDict(caps) }
             if let pv = p.protocolVersion { dict["protocol"] = pv }
             if let sig = p.authSig { dict["authSig"] = sig }
+            if let appVersion = p.appVersion { dict["appVersion"] = appVersion }
+            if let versionCode = p.versionCode { dict["versionCode"] = versionCode }
             return dict
         case .helloAck(let p):
             var dict: [String: Any] = [
@@ -745,12 +772,15 @@ public enum PortalCodec {
             if let token = p.deviceToken { dict["deviceToken"] = token }
             if let reason = p.reason { dict["reason"] = reason }
             if let apk = p.apk {
-                dict["apk"] = [
+                var apkDict: [String: Any] = [
                     "versionCode": apk.versionCode,
                     "versionName": apk.versionName,
                     "sizeBytes": apk.sizeBytes,
-                    "sha256": apk.sha256
+                    "sha256": apk.sha256,
+                    "appVersion": apk.appVersion ?? apk.versionName
                 ]
+                if let downloadURL = apk.downloadURL { apkDict["downloadUrl"] = downloadURL }
+                dict["apk"] = apkDict
             }
             return dict
         case .dragStart(let p):
@@ -818,14 +848,17 @@ public enum PortalCodec {
         case .peerRevoked(let p):
             return encodeMessageDict(type: "peer_revoked", version: version, payload: p)
         case .apkUpdate(let p):
-            return [
+            var dict: [String: Any] = [
                 "v": version,
                 "type": "apk_update",
                 "versionCode": p.versionCode,
                 "versionName": p.versionName,
+                "appVersion": p.appVersion ?? p.versionName,
                 "sizeBytes": p.sizeBytes,
                 "sha256": p.sha256
             ]
+            if let downloadURL = p.downloadURL { dict["downloadUrl"] = downloadURL }
+            return dict
         case .animSync(let p):
             var dict: [String: Any] = [
                 "v": version,

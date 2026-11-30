@@ -3,9 +3,15 @@ package local.edgebar.portal
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.OpenableColumns
@@ -42,9 +48,11 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 sealed class ConnectionState {
     data object Unpaired : ConnectionState()
@@ -99,7 +107,14 @@ class PortalConnectionManager private constructor(private val appContext: Contex
     val apkUpdate: StateFlow<ApkUpdateState> = _apkUpdate.asStateFlow()
 
     private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+    private val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private val nsdResolveMutex = Mutex()
+    private val discoveryFallbackMutex = Mutex()
+    @Volatile
+    private var lastKnownWifiSignature: String = ""
     private var reconnectJob: Job? = null
     private var apkPollJob: Job? = null
     @Volatile
@@ -161,10 +176,15 @@ class PortalConnectionManager private constructor(private val appContext: Contex
     }
 
     fun startDiscoveryAndConnect() {
+        registerWifiNetworkCallback()
         startNsdDiscovery()
         startApkUpdatePolling()
-        if (prefs.load().isPaired) {
-            scope.launch { ensureConnected(prefs.load()) }
+        val cfg = prefs.load()
+        if (cfg.isPaired) {
+            scope.launch {
+                val ok = ensureConnected(cfg)
+                if (!ok) scheduleReconnectLoop()
+            }
         } else {
             _connectionState.value = ConnectionState.Unpaired
         }
@@ -186,34 +206,94 @@ class PortalConnectionManager private constructor(private val appContext: Contex
         activeWebSocket = null
         prev?.close(1000, "Re-pairing")
 
-        val deferred = CompletableDeferred<Result<PairedMacConfig>>()
         _connectionState.value = ConnectionState.WaitingMacApproval
+        val localIfaces = LanDiscoveryHelper.localLanInterfaces(appContext)
+        val candidates = LanDiscoveryHelper.orderCandidateHosts(
+            listOf(payload.host) + payload.fallbackHosts,
+            localIfaces
+        )
 
-        val client = PinnedTlsClient.build(payload.fingerprint)
+        var lastTransportFailure: Throwable? = null
+        for (host in candidates) {
+            when (val attempt = attemptPairHost(host, payload.wsPort, payload.httpPort, payload)) {
+                is PairAttemptOutcome.Completed -> return@withLock attempt.result
+                is PairAttemptOutcome.Unreachable -> lastTransportFailure = attempt.error
+            }
+        }
+
+        // Hotspot / multi-NIC fallback: QR IP unreachable; scan LAN matching exact QR fingerprint.
+        val discovered = LanDiscoveryHelper.discoverMacEndpoint(
+            context = appContext,
+            expectedFingerprint = payload.fingerprint,
+            preferredWsPort = payload.wsPort
+        )
+        if (discovered != null && discovered.host !in candidates) {
+            when (val attempt = attemptPairHost(discovered.host, discovered.wsPort, discovered.httpPort, payload)) {
+                is PairAttemptOutcome.Completed -> return@withLock attempt.result
+                is PairAttemptOutcome.Unreachable -> lastTransportFailure = attempt.error
+            }
+        }
+
+        val err = lastTransportFailure ?: IllegalStateException("Could not reach Mac on Wi-Fi/hotspot")
+        _connectionState.value = ConnectionState.Error(err.message ?: "Could not reach Mac")
+        Result.failure(err)
+    }
+
+    private sealed class PairAttemptOutcome {
+        data class Completed(val result: Result<PairedMacConfig>) : PairAttemptOutcome()
+        data class Unreachable(val error: Throwable) : PairAttemptOutcome()
+    }
+
+    private suspend fun attemptPairHost(
+        host: String,
+        wsPort: Int,
+        httpPortFallback: Int,
+        payload: PairingQrPayload
+    ): PairAttemptOutcome {
+        val opened = CompletableDeferred<Boolean>()
+        val deferred = CompletableDeferred<Result<PairedMacConfig>>()
+        val client = buildPinnedClient(payload.fingerprint)
         activeClient = client
 
         val request = Request.Builder()
-            .url("wss://${payload.host}:${payload.wsPort}/")
+            .url("wss://$host:$wsPort/")
             .build()
 
-        lateinit var socketRef: WebSocket
-        socketRef = client.newWebSocket(request, object : WebSocketListener() {
+        val socketRef = AtomicReference<WebSocket?>(null)
+        val ws = client.newWebSocket(request, object : WebSocketListener() {
+            private fun isCurrent(webSocket: WebSocket): Boolean =
+                socketRef.get() === webSocket && activeWebSocket === webSocket
+
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (activeWebSocket !== webSocket) return
-                val hello = PortalProtocol.encodeHello(prefs.deviceName(), payload.secret)
+                if (!isCurrent(webSocket)) {
+                    webSocket.close(1000, "Stale")
+                    return
+                }
+                opened.complete(true)
+                val id = mesh.localIdentity
+                val hello = PortalProtocol.encodeHello(
+                    deviceName = prefs.deviceName(),
+                    token = payload.secret,
+                    deviceId = id.deviceId,
+                    ed25519Pub = id.ed25519PublicB64,
+                    preferredMode = mesh.requestedMode.value,
+                    clipboardEnabled = mesh.clipboardShareEnabled.value,
+                    appVersion = BuildConfig.VERSION_NAME,
+                    versionCode = BuildConfig.VERSION_CODE
+                )
                 webSocket.send(hello)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (activeWebSocket !== webSocket) return
+                if (!isCurrent(webSocket)) return
                 when (val msg = PortalProtocol.decode(text)) {
                     is IncomingPortalMessage.HelloAck -> {
                         msg.apk?.let { noteApkInfo(it) }
                         if (msg.accepted && !msg.deviceToken.isNullOrBlank()) {
-                            val httpPort = if (msg.httpPort > 0) msg.httpPort else payload.httpPort
+                            val httpPort = if (msg.httpPort > 0) msg.httpPort else httpPortFallback
                             prefs.savePairing(
-                                host = payload.host,
-                                wsPort = payload.wsPort,
+                                host = host,
+                                wsPort = wsPort,
                                 httpPort = httpPort,
                                 fingerprint = payload.fingerprint,
                                 deviceToken = msg.deviceToken,
@@ -240,12 +320,13 @@ class PortalConnectionManager private constructor(private val appContext: Contex
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (activeWebSocket !== webSocket) return
+                if (!isCurrent(webSocket)) return
                 activeWebSocket = null
                 onLinkLost("pair_failure")
-                val message = t.message ?: "TLS/WebSocket connection failed"
+                if (!opened.isCompleted) {
+                    opened.complete(false)
+                }
                 if (!deferred.isCompleted) {
-                    _connectionState.value = ConnectionState.Error(message)
                     deferred.complete(Result.failure(t))
                 } else {
                     _connectionState.value = ConnectionState.Disconnected
@@ -254,12 +335,14 @@ class PortalConnectionManager private constructor(private val appContext: Contex
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (activeWebSocket !== webSocket) return
+                if (!isCurrent(webSocket)) return
                 activeWebSocket = null
                 onLinkLost("pair_closed")
+                if (!opened.isCompleted) {
+                    opened.complete(false)
+                }
                 if (!deferred.isCompleted) {
                     val err = reason.ifBlank { "Closed during pairing" }
-                    _connectionState.value = ConnectionState.Error(err)
                     deferred.complete(Result.failure(IllegalStateException(err)))
                 } else if (prefs.load().isPaired) {
                     _connectionState.value = ConnectionState.Disconnected
@@ -267,10 +350,26 @@ class PortalConnectionManager private constructor(private val appContext: Contex
                 }
             }
         })
-        activeWebSocket = socketRef
+        socketRef.set(ws)
+        activeWebSocket = ws
 
-        withTimeoutOrNull(45_000L) { deferred.await() }
+        val isOpen = withTimeoutOrNull(4_800L) { opened.await() } ?: false
+        if (!isOpen) {
+            if (activeWebSocket === ws) {
+                activeWebSocket = null
+            }
+            ws.cancel()
+            val err = if (deferred.isCompleted) {
+                deferred.await().exceptionOrNull() ?: IllegalStateException("Cannot reach $host:$wsPort")
+            } else {
+                IllegalStateException("Timed out reaching $host:$wsPort")
+            }
+            return PairAttemptOutcome.Unreachable(err)
+        }
+
+        val outcome = withTimeoutOrNull(45_000L) { deferred.await() }
             ?: Result.failure(IllegalStateException("Timed out waiting for Mac approval"))
+        return PairAttemptOutcome.Completed(outcome)
     }
 
     // MARK: - Live Drag Streaming (Path A Global Drag & Path B In-App Gallery Drag)
@@ -442,7 +541,7 @@ class PortalConnectionManager private constructor(private val appContext: Contex
         pendingTransfers[dragId] = completionDeferred
 
         val callerJob = currentCoroutineContext()[Job]
-        val client = activeClient ?: PinnedTlsClient.build(cfg.fingerprint).also { activeClient = it }
+        val client = activeClient ?: buildPinnedClient(cfg.fingerprint).also { activeClient = it }
         val streamingBody = object : RequestBody() {
             override fun contentType() = meta.mime.toMediaTypeOrNull()
             override fun contentLength() = meta.size
@@ -518,21 +617,60 @@ class PortalConnectionManager private constructor(private val appContext: Contex
         return finalResult
     }
 
+    private enum class ConnectAttempt {
+        CONNECTED,
+        UNREACHABLE,
+        AUTH_REJECTED
+    }
+
     private suspend fun ensureConnected(cfg: PairedMacConfig): Boolean = connectMutex.withLock {
         if (_connectionState.value is ConnectionState.Connected && activeWebSocket != null) {
             return true
         }
-        val ready = CompletableDeferred<Boolean>()
-        connectInternal(cfg) { ok ->
-            if (!ready.isCompleted) ready.complete(ok)
+        val currentCfg = prefs.load()
+        if (!currentCfg.isPaired) return false
+
+        val direct = connectAndWait(currentCfg)
+        if (direct == ConnectAttempt.CONNECTED) return true
+        if (direct == ConnectAttempt.AUTH_REJECTED) return false
+
+        val discovered = discoveryFallbackMutex.withLock {
+            LanDiscoveryHelper.discoverMacEndpoint(
+                context = appContext,
+                expectedFingerprint = currentCfg.fingerprint,
+                preferredWsPort = currentCfg.wsPort
+            )
+        } ?: return false
+
+        if (discovered.host != currentCfg.host ||
+            discovered.wsPort != currentCfg.wsPort ||
+            discovered.httpPort != currentCfg.httpPort
+        ) {
+            prefs.updateEndpoints(discovered.host, discovered.wsPort, discovered.httpPort)
         }
-        withTimeoutOrNull(8_000L) { ready.await() } ?: false
+        return connectAndWait(prefs.load()) == ConnectAttempt.CONNECTED
+    }
+
+    private suspend fun connectAndWait(cfg: PairedMacConfig): ConnectAttempt {
+        val ready = CompletableDeferred<ConnectAttempt>()
+        connectInternal(cfg) { outcome ->
+            if (!ready.isCompleted) ready.complete(outcome)
+        }
+        return withTimeoutOrNull(5_200L) { ready.await() } ?: run {
+            val stale = activeWebSocket
+            activeWebSocket = null
+            stale?.cancel()
+            if (_connectionState.value is ConnectionState.Connecting) {
+                _connectionState.value = ConnectionState.Disconnected
+            }
+            ConnectAttempt.UNREACHABLE
+        }
     }
 
     private fun scheduleReconnectLoop() {
         if (reconnectJob?.isActive == true) return
         reconnectJob = scope.launch {
-            var backoffMs = 2_000L
+            var backoffMs = 1_500L
             while (isActive) {
                 val cfg = prefs.load()
                 if (!cfg.isPaired) break
@@ -540,28 +678,37 @@ class PortalConnectionManager private constructor(private val appContext: Contex
                 delay(backoffMs)
                 val ok = ensureConnected(cfg)
                 if (ok) break
-                backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
+                backoffMs = (backoffMs * 2).coerceAtMost(12_000L)
             }
         }
     }
 
-    private fun connectInternal(cfg: PairedMacConfig, onHandshake: ((Boolean) -> Unit)?) {
+    private fun buildPinnedClient(fingerprint: String): OkHttpClient =
+        PinnedTlsClient.build(
+            expectedFingerprintHex = fingerprint,
+            socketFactory = LanDiscoveryHelper.wifiSocketFactory(appContext)
+        )
+
+    private fun connectInternal(cfg: PairedMacConfig, onHandshake: ((ConnectAttempt) -> Unit)?) {
         val old = activeWebSocket
         activeWebSocket = null
         old?.close(1000, "Replacing connection")
 
         _connectionState.value = ConnectionState.Connecting
-        val client = PinnedTlsClient.build(cfg.fingerprint)
+        val client = buildPinnedClient(cfg.fingerprint)
         activeClient = client
 
         val request = Request.Builder()
             .url("wss://${cfg.host}:${cfg.wsPort}/")
             .build()
 
-        lateinit var socketRef: WebSocket
-        socketRef = client.newWebSocket(request, object : WebSocketListener() {
+        val socketRef = AtomicReference<WebSocket?>(null)
+        val ws = client.newWebSocket(request, object : WebSocketListener() {
+            private fun isCurrent(webSocket: WebSocket): Boolean =
+                socketRef.get() === webSocket && activeWebSocket === webSocket
+
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (activeWebSocket !== webSocket) {
+                if (!isCurrent(webSocket)) {
                     webSocket.close(1000, "Stale")
                     return
                 }
@@ -573,13 +720,15 @@ class PortalConnectionManager private constructor(private val appContext: Contex
                         deviceId = id.deviceId,
                         ed25519Pub = id.ed25519PublicB64,
                         preferredMode = mesh.requestedMode.value,
-                        clipboardEnabled = mesh.clipboardShareEnabled.value
+                        clipboardEnabled = mesh.clipboardShareEnabled.value,
+                        appVersion = BuildConfig.VERSION_NAME,
+                        versionCode = BuildConfig.VERSION_CODE
                     )
                 )
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (activeWebSocket !== webSocket) return
+                if (!isCurrent(webSocket)) return
                 when (val msg = PortalProtocol.decode(text)) {
                     is IncomingPortalMessage.HelloAck -> {
                         msg.apk?.let { noteApkInfo(it) }
@@ -590,10 +739,10 @@ class PortalConnectionManager private constructor(private val appContext: Contex
                             _connectionState.value = ConnectionState.Connected(cfg.host, cfg.wsPort)
                             mesh.syncPrimaryMacPeerRecord(status = PortalPeerStatus.ONLINE)
                             mesh.flushPrimaryOnline(cfg.deviceId)
-                            onHandshake?.invoke(true)
+                            onHandshake?.invoke(ConnectAttempt.CONNECTED)
                         } else {
                             _connectionState.value = ConnectionState.Error(msg.reason ?: "Revoked or unauthorized")
-                            onHandshake?.invoke(false)
+                            onHandshake?.invoke(ConnectAttempt.AUTH_REJECTED)
                             activeWebSocket = null
                             webSocket.close(1000, "Unauthorized")
                         }
@@ -607,26 +756,27 @@ class PortalConnectionManager private constructor(private val appContext: Contex
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (activeWebSocket !== webSocket) return
+                if (!isCurrent(webSocket)) return
                 activeWebSocket = null
                 onLinkLost("transport_failure")
                 mesh.syncPrimaryMacPeerRecord(status = PortalPeerStatus.OFFLINE)
                 _connectionState.value = ConnectionState.Disconnected
-                onHandshake?.invoke(false)
+                onHandshake?.invoke(ConnectAttempt.UNREACHABLE)
                 scheduleReconnectLoop()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (activeWebSocket !== webSocket) return
+                if (!isCurrent(webSocket)) return
                 activeWebSocket = null
                 onLinkLost("transport_closed")
                 mesh.syncPrimaryMacPeerRecord(status = PortalPeerStatus.OFFLINE)
                 _connectionState.value = ConnectionState.Disconnected
-                onHandshake?.invoke(false)
+                onHandshake?.invoke(ConnectAttempt.UNREACHABLE)
                 scheduleReconnectLoop()
             }
         })
-        activeWebSocket = socketRef
+        socketRef.set(ws)
+        activeWebSocket = ws
     }
 
     // MARK: - In-app APK updates
@@ -645,12 +795,12 @@ class PortalConnectionManager private constructor(private val appContext: Contex
     fun noteApkInfo(info: ApkUpdateInfo) {
         if (info.sha256.isBlank()) return
         val installedSha = prefs.installedApkSha()
-        val isNew = if (installedSha.isBlank()) {
-            // First upgrade path from a build installed before this feature existed.
-            info.versionCode > BuildConfig.VERSION_CODE
-        } else {
-            info.sha256 != installedSha
-        }
+        // versionCode is authoritative so a QR/manual install is not offered as an
+        // update forever. SHA is only used for same-version rebuilds from the updater.
+        val isNew = info.versionCode > BuildConfig.VERSION_CODE ||
+            (info.versionCode == BuildConfig.VERSION_CODE &&
+                installedSha.isNotBlank() &&
+                info.sha256 != installedSha)
         val current = _apkUpdate.value
         if (!isNew) {
             if (current.info?.sha256 != info.sha256 && !current.downloading) {
@@ -684,7 +834,9 @@ class PortalConnectionManager private constructor(private val appContext: Contex
                             versionCode = obj.optInt("versionCode", 0),
                             versionName = obj.optString("versionName", "unknown"),
                             sizeBytes = obj.optLong("sizeBytes", 0L),
-                            sha256 = obj.optString("sha256", "")
+                            sha256 = obj.optString("sha256", ""),
+                            appVersion = obj.optString("appVersion", "").ifBlank { null },
+                            downloadUrl = obj.optString("downloadUrl", "").ifBlank { null }
                         )
                     }
                 }.getOrNull()
@@ -709,8 +861,11 @@ class PortalConnectionManager private constructor(private val appContext: Contex
 
             val result = withContext(Dispatchers.IO) {
                 runCatching {
+                    val url = info.downloadUrl?.takeIf {
+                        it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+                    } ?: "https://${cfg.host}:${cfg.httpPort}/sendwave.apk"
                     val request = Request.Builder()
-                        .url("https://${cfg.host}:${cfg.httpPort}/sendwave.apk")
+                        .url(url)
                         .build()
                     apkHttpClient(cfg).newCall(request).execute().use { response ->
                         if (!response.isSuccessful) {
@@ -776,6 +931,19 @@ class PortalConnectionManager private constructor(private val appContext: Contex
                         error = it.message ?: "Update download failed"
                     )
                 }
+            )
+        }
+    }
+
+    /** Opens the Mac-hosted download page in the browser for manual install/QR parity. */
+    fun openApkDownloadLink() {
+        val cfg = prefs.load()
+        val explicitUrl = _apkUpdate.value.info?.downloadUrl?.takeIf { it.isNotBlank() }
+        val url = explicitUrl ?: cfg.host.takeIf { it.isNotBlank() }?.let { "http://$it:51723/" } ?: return
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) return
+        runCatching {
+            appContext.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }
     }
@@ -932,7 +1100,7 @@ class PortalConnectionManager private constructor(private val appContext: Contex
     private fun apkHttpClient(cfg: PairedMacConfig): OkHttpClient {
         val cached = apkClient
         if (cached != null && apkClientFingerprint == cfg.fingerprint) return cached
-        val client = PinnedTlsClient.build(cfg.fingerprint)
+        val client = buildPinnedClient(cfg.fingerprint)
         apkClient = client
         apkClientFingerprint = cfg.fingerprint
         return client
@@ -967,9 +1135,84 @@ class PortalConnectionManager private constructor(private val appContext: Contex
         _transferState.value = _transferState.value.copy(active = false, error = msg.message)
     }
 
+    private fun registerWifiNetworkCallback() {
+        val cm = connectivityManager ?: return
+        if (wifiNetworkCallback != null) return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                onNetworkEnvironmentChanged("wifi_available")
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                onNetworkEnvironmentChanged("wifi_link_changed")
+            }
+
+            override fun onLost(network: Network) {
+                onNetworkEnvironmentChanged("wifi_lost")
+            }
+        }
+        wifiNetworkCallback = callback
+        runCatching {
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            cm.registerNetworkCallback(req, callback)
+        }.onFailure {
+            wifiNetworkCallback = null
+        }
+    }
+
+    private fun onNetworkEnvironmentChanged(reason: String) {
+        scope.launch {
+            val localIfaces = LanDiscoveryHelper.localLanInterfaces(appContext)
+            val wifiNet = LanDiscoveryHelper.activeWifiNetwork(appContext)
+            val signature = "${wifiNet?.toString().orEmpty()}|${localIfaces.joinToString(",") { "${it.name}:${it.ip}/${it.prefixLength}" }}"
+            if (signature == lastKnownWifiSignature) return@launch
+            lastKnownWifiSignature = signature
+
+            PortalLog.i("network changed ($reason) -> $signature")
+            activeClient = null
+            apkClient = null
+            apkClientFingerprint = ""
+            restartNsdDiscovery()
+
+            val cfg = prefs.load()
+            if (!cfg.isPaired) return@launch
+
+            val currentState = _connectionState.value
+            if (currentState is ConnectionState.Connected &&
+                !LanDiscoveryHelper.isIpInLocalSubnets(currentState.host, localIfaces)
+            ) {
+                val stale = activeWebSocket
+                activeWebSocket = null
+                stale?.cancel()
+                _connectionState.value = ConnectionState.Disconnected
+            }
+
+            reconnectJob?.cancel()
+            val ok = ensureConnected(cfg)
+            if (!ok) {
+                scheduleReconnectLoop()
+            }
+        }
+    }
+
+    private fun restartNsdDiscovery() {
+        val manager = nsdManager ?: return
+        discoveryListener?.let { old ->
+            runCatching { manager.stopServiceDiscovery(old) }
+        }
+        discoveryListener = null
+        startNsdDiscovery()
+    }
+
     private fun startNsdDiscovery() {
         val manager = nsdManager ?: return
         if (discoveryListener != null) return
+
+        if (multicastLock?.isHeld != true) {
+            multicastLock = LanDiscoveryHelper.acquireMulticastLock(appContext)
+        }
 
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) = Unit
@@ -982,30 +1225,13 @@ class PortalConnectionManager private constructor(private val appContext: Contex
             }
             override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
 
-            @Suppress("DEPRECATION")
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (!serviceInfo.serviceType.contains("_edgeportal._tcp")) return
-                manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
-                    override fun onServiceResolved(resolved: NsdServiceInfo) {
-                        val cfg = prefs.load()
-                        if (!cfg.isPaired) return
-                        val fpAttr = resolved.attributes["fp"]?.toString(Charsets.UTF_8)?.lowercase()
-                        if (fpAttr != null && fpAttr != cfg.fingerprint) return
-
-                        // Only update host with an IPv4 address so link-local IPv6 never breaks OkHttp URLs.
-                        val inet4 = resolved.host as? Inet4Address ?: return
-                        val host = inet4.hostAddress ?: return
-                        val wsPort = resolved.port
-                        val httpPort = resolved.attributes["httpPort"]?.toString(Charsets.UTF_8)?.toIntOrNull()
-                            ?: cfg.httpPort
-
-                        if (host != cfg.host || wsPort != cfg.wsPort || httpPort != cfg.httpPort) {
-                            prefs.updateEndpoints(host, wsPort, httpPort)
-                            scope.launch { ensureConnected(prefs.load()) }
-                        }
+                scope.launch {
+                    nsdResolveMutex.withLock {
+                        resolveNsdServiceSequential(manager, serviceInfo)
                     }
-                })
+                }
             }
         }
         discoveryListener = listener
@@ -1013,6 +1239,66 @@ class PortalConnectionManager private constructor(private val appContext: Contex
             manager.discoverServices("_edgeportal._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
         }.onFailure {
             discoveryListener = null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun resolveNsdServiceSequential(manager: NsdManager, serviceInfo: NsdServiceInfo) {
+        val resolvedDeferred = CompletableDeferred<NsdServiceInfo?>()
+        runCatching {
+            manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                    resolvedDeferred.complete(null)
+                }
+
+                override fun onServiceResolved(resolved: NsdServiceInfo) {
+                    resolvedDeferred.complete(resolved)
+                }
+            })
+        }.onFailure {
+            resolvedDeferred.complete(null)
+        }
+        val resolved = withTimeoutOrNull(2_500L) { resolvedDeferred.await() } ?: return
+        handleResolvedMacService(resolved)
+    }
+
+    private fun handleResolvedMacService(resolved: NsdServiceInfo) {
+        val cfg = prefs.load()
+        if (!cfg.isPaired) return
+        val fpAttr = resolved.attributes["fp"]?.toString(Charsets.UTF_8)?.lowercase()
+        if (fpAttr != null && fpAttr != cfg.fingerprint) return
+
+        val localIfaces = LanDiscoveryHelper.localLanInterfaces(appContext)
+        val txtIps = resolved.attributes["ips"]?.toString(Charsets.UTF_8)
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+        val direct4 = (resolved.host as? Inet4Address)?.hostAddress
+        val allCandidates = buildList {
+            if (direct4 != null) add(direct4)
+            addAll(txtIps)
+        }
+        val host = LanDiscoveryHelper.pickPreferredIp(allCandidates, localIfaces)
+            ?: (resolved.host as? Inet6Address)
+                ?.takeIf { !it.isLinkLocalAddress }
+                ?.hostAddress
+                ?.let { "[$it]" }
+            ?: return
+
+        val wsPort = resolved.port.takeIf { it > 0 } ?: cfg.wsPort
+        val httpPort = resolved.attributes["httpPort"]?.toString(Charsets.UTF_8)?.toIntOrNull()
+            ?: cfg.httpPort
+
+        if (host != cfg.host || wsPort != cfg.wsPort || httpPort != cfg.httpPort ||
+            _connectionState.value !is ConnectionState.Connected
+        ) {
+            prefs.updateEndpoints(host, wsPort, httpPort)
+            scope.launch {
+                reconnectJob?.cancel()
+                val ok = ensureConnected(prefs.load())
+                if (!ok) scheduleReconnectLoop()
+            }
         }
     }
 

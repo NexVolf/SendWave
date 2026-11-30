@@ -462,6 +462,51 @@ class PortalRingShaderRenderer {
                     )
                 }
                 PortalAnimMode.LIQUID_GLASS_MERGE -> {
+                    // 1. Apple Bloom Portal base: white core light + rainbow pastel wash + water waves
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslHelper is AgslPortalKernel && !motionPolicy.batterySaver) {
+                        agslHelper.renderEdge(
+                            canvas = canvas,
+                            bounds = reusableRect,
+                            paint = agslPaint,
+                            viewW = width,
+                            viewH = height,
+                            cx = cx,
+                            cy = cy,
+                            rx = rx,
+                            ry = ry,
+                            edge = edge,
+                            density = density,
+                            ringScale = openScale,
+                            glowIntensity = effectiveGlow,
+                            anticipationAmount = anticipationAmount,
+                            successFlash = successFlash,
+                            gradientAngle = gradientAngleRad,
+                            specularAngle = specularAngleRad,
+                            reduceTransparency = if (motionPolicy.batterySaver) 1f else 0f,
+                            progress = p,
+                            timeSec = phaseSeconds
+                        )
+                    } else {
+                        drawCanvasFallbackEdge(
+                            canvas = canvas,
+                            width = width,
+                            height = height,
+                            density = density,
+                            edge = edge,
+                            cx = cx,
+                            cy = cy,
+                            radius = max(rx, ry),
+                            glowIntensity = effectiveGlow,
+                            anticipationAmount = anticipationAmount,
+                            successFlash = successFlash,
+                            phaseSeconds = phaseSeconds,
+                            batterySaver = motionPolicy.batterySaver
+                        )
+                    }
+                    if (!motionPolicy.batterySaver) {
+                        drawDriftingDustMotes(canvas, width, height, density, edge, cx, cy, phaseSeconds, effectiveGlow)
+                    }
+                    // 2. Liquid Glass metaball SDF droplet + bridge + splash
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslMetaballHelper is AgslMetaballKernel && !motionPolicy.batterySaver) {
                         agslMetaballHelper.renderMetaball(
                             canvas = canvas,
@@ -691,13 +736,17 @@ class PortalRingShaderRenderer {
             canvas.drawCircle(cx, cy, radius * 1.75f, bloomPaint)
 
             ringPaint.shader = null
-            for (idx in 0..2) {
-                val p = ((phaseSeconds * 0.62f + idx * 0.333f) % 1.0f).let { if (it < 0f) it + 1f else it }
-                val waveR = max(18f * density, radius * 2.15f * p)
-                val waveA = ((1f - p) * (1f - p) * 145f * alpha).toInt().coerceIn(0, 255)
+            for (idx in 0..4) {
+                val p = ((phaseSeconds * 0.54f + idx * 0.20f) % 1.0f).let { if (it < 0f) it + 1f else it }
+                val waveR = max(18f * density, radius * 2.4f * p)
+                val waveA = ((1f - p) * (1f - p) * 165f * alpha).toInt().coerceIn(0, 255)
                 if (waveA > 4) {
-                    ringPaint.strokeWidth = (2.0f - idx * 0.3f) * density
-                    ringPaint.color = Color.argb(waveA, 226, 244, 255)
+                    ringPaint.strokeWidth = (if (idx % 2 == 0) 2.2f else 1.4f) * density
+                    ringPaint.color = when (idx % 3) {
+                        0 -> Color.argb(waveA, 255, 255, 255)
+                        1 -> Color.argb(waveA, 188, 130, 243)
+                        else -> Color.argb(waveA, 141, 153, 255)
+                    }
                     canvas.drawCircle(cx, cy, waveR, ringPaint)
                 }
             }
@@ -990,11 +1039,19 @@ class PortalRingShaderRenderer {
             shaderMatrix.setRotate(phaseSeconds * PortalSpec.ROTATION_DEG_PER_SEC, cx, cy)
             sweep.setLocalMatrix(shaderMatrix)
             auroraBorderPaint.shader = sweep
-            auroraBorderPaint.strokeWidth = (4.5f + 4.5f * progress) * density
-            auroraBorderPaint.alpha = (230f * glowAlpha.coerceIn(0.3f, 1f)).toInt().coerceIn(0, 255)
-            val pad = 4f * density
+            // Outer wide diffused corner-flaring perimeter bloom halo
+            auroraBorderPaint.strokeWidth = (28f + 16f * progress) * density
+            auroraBorderPaint.alpha = (118f * glowAlpha.coerceIn(0.3f, 1f)).toInt().coerceIn(0, 255)
+            val haloPad = 8f * density
+            auroraPerimeterRect.set(haloPad, haloPad, width - haloPad, height - haloPad)
+            canvas.drawRoundRect(auroraPerimeterRect, 34f * density, 34f * density, auroraBorderPaint)
+
+            // Thick luminous core rainbow ribbon along edges & rounded corners
+            auroraBorderPaint.strokeWidth = (12f + 8f * progress) * density
+            auroraBorderPaint.alpha = (238f * glowAlpha.coerceIn(0.3f, 1f)).toInt().coerceIn(0, 255)
+            val pad = 6f * density
             auroraPerimeterRect.set(pad, pad, width - pad, height - pad)
-            canvas.drawRoundRect(auroraPerimeterRect, 26f * density, 26f * density, auroraBorderPaint)
+            canvas.drawRoundRect(auroraPerimeterRect, 30f * density, 30f * density, auroraBorderPaint)
         }
     }
 

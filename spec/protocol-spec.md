@@ -265,7 +265,7 @@ stateDiagram-v2
 
 ## 10. Phase 0 Review & Conformance Verification Plan
 Since **Phase 0 intentionally contains zero code changes**, review verification consists of:
-1. Validating [spec/anim-spec.json](file:///Users/silenx/Downloads/EdgeBar-main/spec/anim-spec.json) parses cleanly as valid JSON and preserves all existing v1 test constants (`paletteHex`, `rotationPeriodSeconds`, `opening` spring, `syncFields`).
+1. Validating [spec/anim-spec.json](anim-spec.json) parses cleanly as valid JSON and preserves all existing v1 test constants (`paletteHex`, `rotationPeriodSeconds`, `opening` spring, `syncFields`).
 2. Confirming existing Mac & Android test suites remain completely untouched and passing.
 3. User review sign-off on wire schemas, crypto/SAS flow, error codes, and honest platform limitations before starting **Phase 1**.
 

@@ -9,8 +9,29 @@ struct PortalTests {
     @Test("Round-trips all protocol messages and ignores unknown fields")
     func protocolRoundTripAndUnknownFields() throws {
         let messages: [PortalMessage] = [
-            .hello(PortalHelloPayload(deviceName: "Pixel 9", token: "secret-123")),
-            .helloAck(PortalHelloAckPayload(accepted: true, deviceId: "dev-1", deviceToken: "tok-99", httpPort: 54321)),
+            .hello(PortalHelloPayload(deviceName: "Pixel 9", token: "secret-123", appVersion: "0.5.1", versionCode: 9)),
+            .helloAck(PortalHelloAckPayload(
+                accepted: true,
+                deviceId: "dev-1",
+                deviceToken: "tok-99",
+                httpPort: 54321,
+                apk: PortalAPKInfoPayload(
+                    versionCode: 9,
+                    versionName: "0.5.1",
+                    sizeBytes: 1234,
+                    sha256: "abc123",
+                    appVersion: "0.5.1",
+                    downloadURL: "http://192.168.1.2:51723/"
+                )
+            )),
+            .apkUpdate(PortalAPKInfoPayload(
+                versionCode: 9,
+                versionName: "0.5.1",
+                sizeBytes: 1234,
+                sha256: "abc123",
+                appVersion: "0.5.1",
+                downloadURL: "http://192.168.1.2:51723/"
+            )),
             .dragStart(PortalDragStartPayload(id: "d1", name: "photo.jpg", size: 2048, mime: "image/jpeg", thumbnail: "AQID")),
             .portalOpen(PortalOpenPayload(id: "d1", side: .left, y: 0.42)),
             .dragMove(PortalDragMovePayload(id: "d1", progress: 0.68, y: 0.45)),

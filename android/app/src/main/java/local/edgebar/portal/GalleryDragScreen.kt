@@ -62,6 +62,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -147,6 +148,7 @@ fun EdgePortalMainScreen(
                     onDownload = { manager.downloadApkUpdate() },
                     onCheck = { manager.checkForApkUpdate() },
                     onInstall = { manager.installDownloadedApk() },
+                    onOpenLink = { manager.openApkDownloadLink() },
                     onGrantPermission = {
                         runCatching {
                             permissionLauncher.launch(manager.installPermissionIntent())
@@ -240,6 +242,7 @@ private fun ApkUpdateBanner(
     onDownload: () -> Unit,
     onCheck: () -> Unit,
     onInstall: () -> Unit,
+    onOpenLink: () -> Unit,
     onGrantPermission: () -> Unit
 ) {
     val sizeMbText = state.info?.sizeBytes?.takeIf { it > 0 }?.let {
@@ -296,7 +299,7 @@ private fun ApkUpdateBanner(
                             state.needInstallPermission -> "Allow App Installs"
                             state.readyToInstall -> "Ready to Install"
                             state.error != null -> "Update Failed"
-                            else -> "Update App · v${state.info?.versionName ?: "New"}"
+                            else -> "New version available"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
@@ -311,7 +314,7 @@ private fun ApkUpdateBanner(
                             state.installing -> "Preparing system package installer…"
                             state.needInstallPermission -> "Enable once in Settings to auto-install"
                             state.readyToInstall -> "Tap Install to apply update"
-                            else -> "New build on Mac$sizeMbText"
+                            else -> "v${state.info?.appVersion ?: state.info?.versionName ?: "New"} is ready on Mac$sizeMbText"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (state.error != null) Color(0xFFFF3B30) else Color(0xFF6E6E73),
@@ -349,16 +352,21 @@ private fun ApkUpdateBanner(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                         ) { Text("Check", style = MaterialTheme.typography.labelMedium) }
                     }
-                    else -> Button(
-                        onClick = onDownload,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF007AFF),
-                            contentColor = Color.White
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)
-                    ) {
-                        Text("Update App", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    else -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onOpenLink) {
+                            Text("Open link", style = MaterialTheme.typography.labelMedium)
+                        }
+                        Button(
+                            onClick = onDownload,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF007AFF),
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)
+                        ) {
+                            Text("Update App", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

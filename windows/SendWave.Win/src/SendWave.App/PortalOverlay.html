@@ -75,10 +75,13 @@ function render(now) {
       grad.addColorStop(0.75, '#8D99FF');
       grad.addColorStop(1.00, '#FF6778');
       ctx.strokeStyle = grad;
-      ctx.lineWidth = 4 + 4 * p;
+      ctx.lineWidth = 10 + 10 * p;
+      ctx.shadowColor = 'rgba(188, 130, 243, 0.82)';
+      ctx.shadowBlur = 28;
       ctx.beginPath();
-      ctx.roundRect(6, 6, innerWidth - 12, innerHeight - 12, 24);
+      ctx.roundRect(8, 8, innerWidth - 16, innerHeight - 16, 28);
       ctx.stroke();
+      ctx.shadowBlur = 0;
 
       // Centered Aurora Island Morph pill + % progress
       const pw = 240 + 96 * p, ph = 52 + 84 * p;
@@ -94,14 +97,35 @@ function render(now) {
       ctx.fillText(`${state.deviceLabel}${state.fileCount > 1 ? ` ×${state.fileCount}` : ''} · ${pct}%`, px + 48, py + 33);
       ctx.restore();
     } else if (state.mode === 'liquid_merge') {
+      // Apple Bloom Portal (white core + rainbow pastel wash + water waves) + Liquid Glass Droplet
+      ctx.save();
+      const washR = Math.min(innerWidth, innerHeight) * (0.42 + 0.45 * p);
+      const bloomGrad = ctx.createRadialGradient(ax, ay, 4, ax, ay, washR);
+      bloomGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.92)');
+      bloomGrad.addColorStop(0.28, 'rgba(188, 130, 243, 0.46)');
+      bloomGrad.addColorStop(0.56, 'rgba(255, 103, 120, 0.34)');
+      bloomGrad.addColorStop(0.80, 'rgba(141, 153, 255, 0.24)');
+      bloomGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = bloomGrad;
+      ctx.beginPath(); ctx.arc(ax, ay, washR, 0, Math.PI * 2); ctx.fill();
+
+      // Concentric expanding water-wave ripples
+      for (let i = 0; i < 4; i++) {
+        const phase = (t * 0.55 + i * 0.25) % 1;
+        const rr = Math.max(16, washR * phase);
+        const aa = Math.pow(1 - phase, 1.5) * 0.55;
+        ctx.strokeStyle = i % 2 === 0 ? `rgba(255,255,255,${aa})` : `rgba(188,130,243,${aa})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(ax, ay, rr, 0, Math.PI * 2); ctx.stroke();
+      }
+
       const dir = state.edge === 'right' ? -1 : 1;
       const dx = state.edge === 'top' ? ax : ax + dir * (160 * (1 - p) + 40);
       const dy = state.edge === 'top' ? ay + (160 * (1 - p) + 40) : ay;
       const rEdge = 34 + 34 * p, rDrop = 38 - 10 * p;
-      ctx.save();
-      ctx.fillStyle = 'rgba(218, 238, 255, 0.72)';
-      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-      ctx.lineWidth = 1.2;
+      ctx.fillStyle = 'rgba(226, 242, 255, 0.74)';
+      ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+      ctx.lineWidth = 1.4;
       if (p < 0.94) {
         const waist = Math.max(3, (1 - p) * 24);
         ctx.beginPath();

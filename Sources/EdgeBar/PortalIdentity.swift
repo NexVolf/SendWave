@@ -38,13 +38,10 @@ enum PortalIdentityManager {
 
         let p12URL = supportDir.appendingPathComponent("portal-identity.p12")
         let derURL = supportDir.appendingPathComponent("portal-cert.der")
-        let ipTagURL = supportDir.appendingPathComponent("portal-cert-ip.txt")
 
-        let currentIPTag = lanIP ?? "none"
-        let savedIPTag = (try? String(contentsOf: ipTagURL, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if savedIPTag == currentIPTag,
-           FileManager.default.fileExists(atPath: p12URL.path),
+        // Keep the TLS identity stable across Wi-Fi / hotspot switches so pinned phones
+        // retain trust even if the Mac restarts on a different network.
+        if FileManager.default.fileExists(atPath: p12URL.path),
            FileManager.default.fileExists(atPath: derURL.path),
            let loaded = try? importIdentity(p12URL: p12URL, derURL: derURL) {
             return loaded
@@ -57,7 +54,12 @@ enum PortalIdentityManager {
 
         let keyPath = tmp.appendingPathComponent("key.pem").path
         let certPath = tmp.appendingPathComponent("cert.pem").path
-        let sanValue = lanIP.map { "DNS:EdgePortal.local,IP:\($0)" } ?? "DNS:EdgePortal.local"
+        var sanEntries = ["DNS:EdgePortal.local"]
+        let candidateIPs = Set((lanIP.map { [$0] } ?? []) + allLANIPv4s())
+        for ip in candidateIPs.sorted() {
+            sanEntries.append("IP:\(ip)")
+        }
+        let sanValue = sanEntries.joined(separator: ",")
 
         try runOpenSSL([
             "req", "-x509",
@@ -84,17 +86,26 @@ enum PortalIdentityManager {
             "-macalg", "sha1"
         ])
 
-        try? currentIPTag.write(to: ipTagURL, atomically: true, encoding: .utf8)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p12URL.path)
         return try importIdentity(p12URL: p12URL, derURL: derURL)
     }
 
     static func primaryLANIPv4() -> String? {
+        allLANIPv4s().first
+    }
+
+    static func allLANIPv4s() -> [String] {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
         defer { freeifaddrs(ifaddr) }
 
-        var fallback: String?
+        struct Candidate {
+            let ip: String
+            let rank: Int
+        }
+
+        let ignoredPrefixes = ["lo", "utun", "awdl", "llw", "gif", "stf", "anpi", "vmenet", "vmnet", "docker", "tun", "tap", "tailscale", "wg"]
+        var candidates: [Candidate] = []
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let current = ptr {
             let interface = current.pointee
@@ -117,26 +128,46 @@ enum PortalIdentityManager {
                     let utf8Bytes = hostname.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
                     let ip = String(decoding: utf8Bytes, as: UTF8.self)
                     let name = String(cString: interface.ifa_name)
-                    if isPrivateLANIPv4(ip) {
-                        if name == "en0" { return ip }
-                        if fallback == nil { fallback = ip }
+                    if isPrivateLANIPv4(ip) || isCGNATIPv4(ip),
+                       !ignoredPrefixes.contains(where: { name.hasPrefix($0) }) {
+                        let isLinkLocal = ip.hasPrefix("169.254.")
+                        let ifaceScore: Int
+                        if name == "en0" {
+                            ifaceScore = 0
+                        } else if name.hasPrefix("en") {
+                            ifaceScore = 10
+                        } else if name.hasPrefix("bridge") {
+                            ifaceScore = 20
+                        } else {
+                            ifaceScore = 30
+                        }
+                        let addrScore = isLinkLocal ? 100 : (isCGNATIPv4(ip) ? 40 : 0)
+                        candidates.append(Candidate(ip: ip, rank: ifaceScore + addrScore))
                     }
                 }
             }
             ptr = interface.ifa_next
         }
-        return fallback
+
+        var seen = Set<String>()
+        return candidates
+            .sorted { $0.rank < $1.rank }
+            .compactMap { seen.insert($0.ip).inserted ? $0.ip : nil }
     }
 
     static func isLANHost(_ host: String) -> Bool {
-        var trimmed = host.split(separator: "%").first.map(String.init) ?? host
+        var trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+            trimmed = String(trimmed.dropFirst().dropLast())
+        }
+        trimmed = trimmed.split(separator: "%").first.map(String.init) ?? trimmed
         if trimmed.lowercased().hasPrefix("::ffff:") {
             trimmed = String(trimmed.dropFirst(7))
         }
         if trimmed == "127.0.0.1" || trimmed == "::1" || trimmed == "localhost" {
             return true
         }
-        if isPrivateLANIPv4(trimmed) {
+        if isPrivateLANIPv4(trimmed) || isSameLocalSubnetIPv4(trimmed) {
             return true
         }
         let lower = trimmed.lowercased()
@@ -151,6 +182,40 @@ enum PortalIdentityManager {
         if a == 172 && (16...31).contains(b) { return true }
         if a == 192 && b == 168 { return true }
         if a == 169 && b == 254 { return true }
+        return false
+    }
+
+    private static func isCGNATIPv4(_ ip: String) -> Bool {
+        let parts = ip.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        return parts[0] == 100 && (64...127).contains(parts[1])
+    }
+
+    private static func isSameLocalSubnetIPv4(_ ip: String) -> Bool {
+        var peerAddr = in_addr()
+        guard inet_pton(AF_INET, ip, &peerAddr) == 1 else { return false }
+
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return false }
+        defer { freeifaddrs(ifaddr) }
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            let interface = current.pointee
+            let flags = Int32(interface.ifa_flags)
+            let isUp = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            if isUp, !isLoopback,
+               let addr = interface.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
+               let mask = interface.ifa_netmask, mask.pointee.sa_family == UInt8(AF_INET) {
+                let localBits = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                let maskBits = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                if maskBits != 0 && (peerAddr.s_addr & maskBits) == (localBits & maskBits) {
+                    return true
+                }
+            }
+            ptr = interface.ifa_next
+        }
         return false
     }
 

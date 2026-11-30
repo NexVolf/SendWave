@@ -215,7 +215,7 @@ private struct PortalStageContent: View {
     }
 }
 
-/// Renders crisp 120 Hz Liquid Glass specular water-wave crests radiating from the bezel contact point.
+/// Renders crisp 120 Hz Apple Bloom Liquid Glass specular water-wave crests & white/rainbow ripples.
 private struct LiquidRippleCrestCanvas: View {
     let canvasSize: CGSize
     let anchor: CGPoint
@@ -227,37 +227,39 @@ private struct LiquidRippleCrestCanvas: View {
 
     var body: some View {
         Canvas { context, _ in
-            let maxReach = CGFloat(130 + 130 * min(1.15, ringScale))
-            for idx in 0..<3 {
-                let speed = 0.58
-                let phase = (elapsedSeconds * speed + Double(idx) * 0.333).truncatingRemainder(dividingBy: 1.0)
-                let r = max(14.0, maxReach * CGFloat(phase))
-                let fade = pow(1.0 - phase, 1.55) * min(1.0, glowIntensity) * 0.34
+            let maxReach = CGFloat(170 + 165 * min(1.15, ringScale))
+            for idx in 0..<5 {
+                let speed = 0.54
+                let phase = (elapsedSeconds * speed + Double(idx) * 0.20).truncatingRemainder(dividingBy: 1.0)
+                let r = max(16.0, maxReach * CGFloat(phase))
+                let fade = pow(1.0 - phase, 1.45) * min(1.0, glowIntensity) * 0.44
                 guard fade > 0.01 else { continue }
 
                 let rect = CGRect(
-                    x: anchor.x - r * (edge == .top ? 1.32 : 0.92),
-                    y: anchor.y - r * (edge == .top ? 0.92 : 1.32),
-                    width: r * 2.0 * (edge == .top ? 1.32 : 0.92),
-                    height: r * 2.0 * (edge == .top ? 0.92 : 1.32)
+                    x: anchor.x - r * (edge == .top ? 1.36 : 0.94),
+                    y: anchor.y - r * (edge == .top ? 0.94 : 1.36),
+                    width: r * 2.0 * (edge == .top ? 1.36 : 0.94),
+                    height: r * 2.0 * (edge == .top ? 0.94 : 1.36)
                 )
                 context.stroke(
                     Path(ellipseIn: rect),
                     with: .linearGradient(
                         Gradient(colors: [
-                            Color.white.opacity(fade * 1.15),
-                            Color(red: 0.68, green: 0.89, blue: 1.0).opacity(fade * 0.85),
-                            Color(red: 0.84, green: 0.72, blue: 1.0).opacity(fade * 0.65)
+                            Color.white.opacity(fade * 1.25),
+                            Color(red: 1.0, green: 0.48, blue: 0.58).opacity(fade * 0.80),
+                            Color(red: 0.74, green: 0.51, blue: 0.95).opacity(fade * 0.85),
+                            Color(red: 0.55, green: 0.72, blue: 1.00).opacity(fade * 0.85),
+                            Color.white.opacity(fade * 0.95)
                         ]),
                         startPoint: CGPoint(x: rect.minX, y: rect.minY),
                         endPoint: CGPoint(x: rect.maxX, y: rect.maxY)
                     ),
-                    style: StrokeStyle(lineWidth: idx == 0 ? 1.4 : 1.0)
+                    style: StrokeStyle(lineWidth: idx % 2 == 0 ? 1.8 : 1.15)
                 )
             }
 
             if splashIntensity > 0.02 {
-                let rSplash = CGFloat(24.0 + (1.0 - min(1.0, splashIntensity)) * 220.0)
+                let rSplash = CGFloat(24.0 + (1.0 - min(1.0, splashIntensity)) * 240.0)
                 let rect = CGRect(
                     x: anchor.x - rSplash * (edge == .top ? 1.3 : 0.95),
                     y: anchor.y - rSplash * (edge == .top ? 0.95 : 1.3),
@@ -266,8 +268,8 @@ private struct LiquidRippleCrestCanvas: View {
                 )
                 context.stroke(
                     Path(ellipseIn: rect),
-                    with: .color(.white.opacity(min(0.65, splashIntensity * 0.55))),
-                    style: StrokeStyle(lineWidth: 2.2)
+                    with: .color(.white.opacity(min(0.75, splashIntensity * 0.65))),
+                    style: StrokeStyle(lineWidth: 2.5)
                 )
             }
         }
@@ -324,19 +326,21 @@ private struct PortalFileCardView: View {
             thumbnailPreview
                 .frame(width: 152, height: 132)
 
-            // Liquid Glass specular inner lip & soft top light sheen
+            // Liquid Glass specular inner lip illuminated by white light + Apple rainbow glow
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(frame.state == .success ? 0.85 : 0.72),
-                            Color(red: 0.76, green: 0.90, blue: 1.0).opacity(0.32),
-                            Color.white.opacity(0.18)
+                            Color.white.opacity(0.90),
+                            Color(red: 1.0, green: 0.45, blue: 0.55).opacity(0.45),
+                            Color(red: 0.74, green: 0.51, blue: 0.95).opacity(0.48),
+                            Color(red: 0.55, green: 0.68, blue: 1.0).opacity(0.48),
+                            Color.white.opacity(0.45)
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
-                    lineWidth: 1.25
+                    lineWidth: 1.5
                 )
 
             if showStatusPill {

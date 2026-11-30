@@ -8,6 +8,8 @@
 *.apk
 *.jks
 *.keystore
+dist/
+PROJECT_MAP.md
 __pycache__/
 android/.gradle/
 android/.kotlin/

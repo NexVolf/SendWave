@@ -187,7 +187,83 @@ fragment half4 portalFragment(VertexOut in [[stage_in]], constant PortalUniforms
         float rotPhase = u.gradientAngle * 0.1591549;
 
         if (u.mode == 1) {
-            // --- MODE 2: Liquid Glass Merge (Metaball SDF Smooth-Min + Neck Snap + Refraction) ---
+            // --- MODE 2: Liquid Glass Merge + Apple White-Core Bloom + Rainbow Gradient + Water Waves ---
+            float depthScale = mix(72.0, 235.0, clamp(open * 0.92, 0.0, 1.15)) * (0.84 + 0.16 * pullBoost);
+            float spanScale = mix(135.0, 390.0, clamp(open * 0.92, 0.0, 1.15));
+            float nx = edgeDist / max(1.0, depthScale);
+            float ny = (edgeAlong - alongCenter) / max(1.0, spanScale);
+
+            float screenDepth = (u.edge == 2) ? max(1.0, u.viewSize.y) : max(1.0, u.viewSize.x);
+            float edgeNormDist = clamp(edgeDist / screenDepth, 0.0, 1.0);
+            float2 relScreen = (p - u.center) / max(1.0, length(u.viewSize) * 0.62);
+            float rFull = length(relScreen);
+
+            // Apple rainbow + luminous white light portal bloom expanding smoothly from the edge
+            float rainbowPhase = rotPhase * 0.62
+                + uv.x * 0.42
+                + uv.y * 0.36
+                - edgeNormDist * 0.28
+                + (u.reduceMotion > 0.5 ? 0.0 : 0.06 * sin(rFull * 7.5 - t * 2.2));
+            float3 spectralRGB = 0.5 + 0.5 * cos(6.2831853 * (rainbowPhase + float3(0.00, 0.33, 0.67)));
+            float3 lightPastelRainbow = mix(spectralRGB, float3(0.97, 0.98, 1.00), 0.30);
+
+            float waveReach = mix(0.32, 1.48, smoothstep(0.0, 0.85, open));
+            float pageWash = exp(-pow(rFull / max(0.08, waveReach), 1.45)) * smoothstep(0.02, 0.24, open);
+            if (u.reduceTransparency > 0.5) {
+                pageWash *= 0.60;
+            }
+            float washAlpha = pageWash * (0.28 + 0.16 * pullBoost) * u.glowIntensity;
+            float3 washColor = lightPastelRainbow * (washAlpha * 0.96);
+
+            // 4 flowing undulating water-wave layers (white light + lilac + rose + glacier cyan)
+            const float3 kWaveColors[4] = {
+                float3(1.000, 1.000, 1.000),
+                float3(0.737, 0.510, 0.953),
+                float3(1.000, 0.404, 0.471),
+                float3(0.553, 0.600, 1.000)
+            };
+            const float kWaveDepth[4] = { 0.34, 0.56, 0.78, 1.00 };
+            const float kWaveSpeed[4] = { 2.2, -1.8, 1.5, -1.2 };
+            const float kWaveOpacity[4] = { 0.88, 0.68, 0.56, 0.54 };
+
+            float3 layeredWaveRGB = float3(0.0);
+            float layeredWaveAlpha = 0.0;
+            for (int wi = 0; wi < 4; ++wi) {
+                float ph = u.reduceMotion > 0.5 ? 0.0 : (t * kWaveSpeed[wi] + float(wi) * 1.15);
+                float sineEdge = u.reduceMotion > 0.5 ? 0.0 : (sin(ny * 4.4 + ph) * 0.15 + cos(ny * 7.2 - ph * 0.7) * 0.07);
+                float lNx = (edgeDist / max(1.0, depthScale * kWaveDepth[wi])) + sineEdge * 0.28;
+                float env = exp(-pow(max(0.0, lNx), 1.45) * 1.80) * exp(-ny * ny * 1.05);
+                float wAlpha = env * kWaveOpacity[wi] * u.glowIntensity;
+                layeredWaveRGB += kWaveColors[wi] * wAlpha;
+                layeredWaveAlpha = max(layeredWaveAlpha, wAlpha);
+            }
+
+            // Concentric water-wave caustics + bright white portal core light at contact edge
+            float rPt = length(localWaveCoord);
+            float theta = atan2(localWaveCoord.y, max(localWaveCoord.x, 1.0));
+            float w1 = sin(rPt * 0.135 - t * 5.4);
+            float w2 = sin(rPt * 0.078 - t * 3.2 + theta * 1.15) * 0.55;
+            float waveMask = u.reduceMotion > 0.5 ? 0.0 : ((w1 + w2) / 1.55) * exp(-rPt / (135.0 + 95.0 * open)) * smoothstep(2.0, 20.0, rPt);
+            float causticPeak = pow(clamp(waveMask, 0.0, 1.0), 2.0) * (0.52 + 0.44 * pullBoost);
+            float whiteEdgeBloom = exp(-edgeDist / 16.0) * exp(-ny * ny * 1.15) * (0.72 + 0.35 * open);
+            float edgeMeniscus = exp(-edgeDist / 2.4) * exp(-ny * ny * 1.50) * u.innerStrokeOpacity * 2.4 * (0.58 + 0.35 * open);
+
+            // Drifting starry bokeh particles drawn into the portal
+            float envMask = clamp(layeredWaveAlpha * 1.25, 0.0, 1.0);
+            float sparkles = 0.0;
+            if (u.reduceMotion < 0.5 && u.reduceTransparency < 0.5 && envMask > 0.04) {
+                float driftDir = (u.edge == 1) ? -1.0 : 1.0;
+                float b1 = sampleBokehLayer(p, 26.0, t, t * 0.28 * driftDir);
+                float b2 = sampleBokehLayer(p + float2(73.0, 119.0), 17.0, t * 1.15, t * 0.36 * driftDir);
+                sparkles = (b1 * 0.78 + b2 * 0.58) * envMask * u.glowIntensity;
+            }
+
+            float3 bloomMistColor = layeredWaveRGB
+                + mix(lightPastelRainbow, float3(1.0), 0.56) * (causticPeak * 0.74 + sparkles * 0.96)
+                + float3(1.0) * (edgeMeniscus + whiteEdgeBloom * 0.78);
+            float bloomMistAlpha = max(layeredWaveAlpha, max(causticPeak * 0.58, max(whiteEdgeBloom * 0.65, max(edgeMeniscus, sparkles * 0.74))));
+
+            // Liquid Glass SDF smooth-min droplet & chromatic dispersion neck
             float2 dir = (u.edge == 0) ? float2(1.0, 0.0) : ((u.edge == 1) ? float2(-1.0, 0.0) : float2(0.0, 1.0));
             float drag = clamp(u.progress, 0.0, 1.05);
             float snapT = smoothstep(0.88, 0.96, drag);
@@ -196,7 +272,6 @@ fragment half4 portalFragment(VertexOut in [[stage_in]], constant PortalUniforms
 
             float rAnchor = (0.088 - 0.042 * snapT) * minDim * clamp(open, 0.15, 1.15);
             float rDrop = (0.068 + 0.032 * drag) * minDim * clamp(open, 0.15, 1.15);
-            // Neck thins from 0.24*minDim down until snap at drag >= 0.94.
             float kSmooth = mix(0.24, 0.012, smoothstep(0.20, 0.94, drag)) * minDim * (1.0 - snapT);
 
             float d = liquidDropletSDF(p, u.center, dropletCenter, rAnchor, rDrop, kSmooth);
@@ -208,121 +283,46 @@ fragment half4 portalFragment(VertexOut in [[stage_in]], constant PortalUniforms
             float2 nrm = normalize(float2(gx, gy) + float2(1e-4));
 
             float insideMask = smoothstep(1.5, -1.5, d);
-            float outerHalo = exp(-max(0.0, d) / (30.0 * open + 1.0)) * 0.48;
-            float fresnelRim = exp(-abs(d) / max(1.0, 1.8 / max(u.scaleFactor, 1.0))) * (0.45 + 0.55 * insideMask);
+            float outerHalo = exp(-max(0.0, d) / (32.0 * open + 1.0)) * 0.52;
+            float fresnelRim = exp(-abs(d) / max(1.0, 1.8 / max(u.scaleFactor, 1.0))) * (0.48 + 0.52 * insideMask);
             float specHighlight = pow(max(0.0, dot(nrm, normalize(float2(-0.55, -0.78)))), 5.0) * insideMask;
 
-            float refrShift = (u.reduceTransparency > 0.5 ? 0.0 : 0.045) * (nrm.x + nrm.y);
-            float basePh = rotPhase + nrm.y * 0.16;
+            float refrShift = (u.reduceTransparency > 0.5 ? 0.0 : 0.052) * (nrm.x + nrm.y);
+            float basePh = rotPhase + nrm.y * 0.18;
             float3 glassRGB = float3(
                 sampleLiquidPalette(basePh - refrShift).r,
                 sampleLiquidPalette(basePh).g,
                 sampleLiquidPalette(basePh + refrShift).b
             );
-            float3 bodyCol = mix(glassRGB, float3(0.95, 0.98, 1.0), 0.55);
+            float3 bodyCol = mix(glassRGB, float3(0.97, 0.99, 1.0), 0.54);
 
-            // Subtle ambient page halo around droplet
-            float pageHalo = exp(-length(p - dropletCenter) / max(120.0, minDim * 0.45)) * 0.22 * pullBoost;
-            float3 ambientRGB = sampleLiquidPalette(rotPhase + uv.x * 0.35 + uv.y * 0.25) * pageHalo;
+            float dropAlpha = (insideMask * 0.80 + outerHalo + fresnelRim * 0.78) * u.glowIntensity;
+            float3 dropRGB = (bodyCol * insideMask * 0.80 + mix(glassRGB, lightPastelRainbow, 0.45) * outerHalo * 0.75 + float3(1.0) * (fresnelRim * 0.90 + specHighlight * 0.92)) * u.glowIntensity;
 
-            float totalAlpha = (insideMask * 0.82 + outerHalo + fresnelRim * 0.72 + pageHalo) * u.glowIntensity;
-            float3 totalRGB = ambientRGB
-                + (bodyCol * insideMask * 0.78 + glassRGB * outerHalo * 0.70 + float3(1.0) * (fresnelRim * 0.85 + specHighlight * 0.90)) * u.glowIntensity;
+            accumRGB += washColor + bloomMistColor * u.glowIntensity + dropRGB;
+            accumAlpha = max(accumAlpha, clamp(max(max(washAlpha, bloomMistAlpha * 0.90), dropAlpha), 0.0, 0.96));
+        } else {
+            // --- MODE 3: Aurora Edge + Island Morph Perimeter & Widen Corner Glow ---
+            float2 cornerEdgeDist = min(p, u.viewSize - p);
+            float borderDist = min(cornerEdgeDist.x, cornerEdgeDist.y);
+            float cornerFactor = exp(-(max(cornerEdgeDist.x, cornerEdgeDist.y)) / 145.0);
+            float coreWidth = mix(10.5, 20.0, cornerFactor) * (0.85 + 0.25 * pullBoost);
+            float glowRadius = mix(40.0, 82.0, cornerFactor);
 
-            accumRGB += totalRGB;
-            accumAlpha = max(accumAlpha, clamp(totalAlpha, 0.0, 0.95));
-        } else if (u.mode == 2) {
-            // --- MODE 3: Aurora Edge + Island Morph Perimeter Stroke ---
-            float borderDist = min(min(p.x, u.viewSize.x - p.x), min(p.y, u.viewSize.y - p.y));
             float2 anchorNorm = u.center / max(float2(1.0), u.viewSize);
             float perimDist = length((uv - anchorNorm) * float2(u.viewSize.x / minDim, u.viewSize.y / minDim));
             float maxPerim = length(float2(u.viewSize.x / minDim, u.viewSize.y / minDim));
             float travelReach = clamp(open * 0.65 + u.progress * 0.45, 0.05, 1.08) * maxPerim;
             float travelMask = smoothstep(travelReach, max(0.0, travelReach - 0.18), perimDist);
 
-            float borderCore = exp(-pow(borderDist / 4.5, 2.0));
-            float borderGlow = u.reduceTransparency > 0.5 ? 0.0 : exp(-borderDist / 20.0) * 0.55;
+            float borderCore = exp(-pow(borderDist / coreWidth, 2.0));
+            float borderGlow = u.reduceTransparency > 0.5 ? 0.0 : exp(-borderDist / glowRadius) * mix(0.68, 0.90, cornerFactor);
             float phasePos = rotPhase + uv.x * 0.55 + uv.y * 0.45 - t * 0.08;
             float3 auroraCol = sampleAuroraPalette(phasePos);
 
             float power = (borderCore + borderGlow) * travelMask * clamp(open, 0.15, 1.15) * u.glowIntensity;
-            accumRGB += auroraCol * power + float3(1.0) * (borderCore * 0.28 * power);
-            accumAlpha = max(accumAlpha, clamp(power, 0.0, 0.95));
-        } else {
-            // --- MODE 1: Proximity Bloom (Default 4-Wave Layers + Flowing Sine Edge + Dust) ---
-            float depthScale = mix(58.0, 215.0, clamp(open * 0.92, 0.0, 1.15)) * (0.84 + 0.16 * pullBoost);
-            float spanScale = mix(115.0, 360.0, clamp(open * 0.92, 0.0, 1.15));
-            float nx = edgeDist / max(1.0, depthScale);
-            float ny = (edgeAlong - alongCenter) / max(1.0, spanScale);
-
-            float screenDepth = (u.edge == 2) ? max(1.0, u.viewSize.y) : max(1.0, u.viewSize.x);
-            float edgeNormDist = clamp(edgeDist / screenDepth, 0.0, 1.0);
-            float2 relScreen = (p - u.center) / max(1.0, length(u.viewSize) * 0.62);
-            float rFull = length(relScreen);
-
-            float rainbowPhase = rotPhase * 0.62
-                + uv.x * 0.42
-                + uv.y * 0.36
-                - edgeNormDist * 0.28
-                + (u.reduceMotion > 0.5 ? 0.0 : 0.055 * sin(rFull * 7.2 - t * 2.1));
-            float3 spectralRGB = 0.5 + 0.5 * cos(6.2831853 * (rainbowPhase + float3(0.00, 0.33, 0.67)));
-            float3 lightPastelRainbow = mix(spectralRGB, float3(0.96, 0.98, 1.00), 0.34);
-
-            float waveReach = mix(0.28, 1.48, smoothstep(0.0, 0.85, open));
-            float pageWash = exp(-pow(rFull / max(0.08, waveReach), 1.45)) * smoothstep(0.02, 0.26, open);
-            if (u.reduceTransparency > 0.5) {
-                pageWash *= 0.62;
-            }
-            float washAlpha = pageWash * (0.24 + 0.14 * pullBoost) * u.glowIntensity;
-            float3 washColor = lightPastelRainbow * (washAlpha * 0.92);
-
-            // 4 tinted wave layers: white (#FFFFFF), lilac (#DCCBFF), pink (#FFBFE0), blue (#9ECEFF)
-            const float3 kWaveColors[4] = {
-                float3(1.000, 1.000, 1.000),
-                float3(0.863, 0.796, 1.000),
-                float3(1.000, 0.749, 0.878),
-                float3(0.620, 0.808, 1.000)
-            };
-            const float kWaveDepth[4] = { 0.34, 0.56, 0.78, 1.00 };
-            const float kWaveSpeed[4] = { 2.1, -1.7, 1.4, -1.1 };
-            const float kWaveOpacity[4] = { 0.84, 0.68, 0.58, 0.50 };
-
-            float3 layeredWaveRGB = float3(0.0);
-            float layeredWaveAlpha = 0.0;
-            for (int wi = 0; wi < 4; ++wi) {
-                float ph = u.reduceMotion > 0.5 ? 0.0 : (t * kWaveSpeed[wi] + float(wi) * 1.15);
-                float sineEdge = u.reduceMotion > 0.5 ? 0.0 : (sin(ny * 4.2 + ph) * 0.14 + cos(ny * 6.8 - ph * 0.7) * 0.06);
-                float lNx = (edgeDist / max(1.0, depthScale * kWaveDepth[wi])) + sineEdge * 0.28;
-                float env = exp(-pow(max(0.0, lNx), 1.45) * 1.85) * exp(-ny * ny * 1.15);
-                float wAlpha = env * kWaveOpacity[wi] * u.glowIntensity;
-                layeredWaveRGB += kWaveColors[wi] * wAlpha;
-                layeredWaveAlpha = max(layeredWaveAlpha, wAlpha);
-            }
-
-            // Concentric water-wave caustics from anchor
-            float rPt = length(localWaveCoord);
-            float w1 = sin(rPt * 0.135 - t * 5.2);
-            float waveMask = u.reduceMotion > 0.5 ? 0.0 : w1 * exp(-rPt / (125.0 + 85.0 * open)) * smoothstep(2.0, 22.0, rPt);
-            float causticPeak = pow(clamp(waveMask, 0.0, 1.0), 2.2) * (0.45 + 0.42 * pullBoost);
-            float edgeMeniscus = exp(-edgeDist / 2.2) * exp(-ny * ny * 1.55) * u.innerStrokeOpacity * 2.2 * (0.55 + 0.35 * open);
-
-            // Drifting dust particles drawn inward toward the portal edge
-            float envMask = clamp(layeredWaveAlpha * 1.25, 0.0, 1.0);
-            float sparkles = 0.0;
-            if (u.reduceMotion < 0.5 && u.reduceTransparency < 0.5 && envMask > 0.04) {
-                float driftDir = (u.edge == 1) ? -1.0 : 1.0;
-                float b1 = sampleBokehLayer(p, 26.0, t, t * 0.28 * driftDir);
-                float b2 = sampleBokehLayer(p + float2(73.0, 119.0), 17.0, t * 1.15, t * 0.36 * driftDir);
-                sparkles = (b1 * 0.75 + b2 * 0.55) * envMask * u.glowIntensity;
-            }
-
-            float3 mistColor = layeredWaveRGB
-                + mix(lightPastelRainbow, float3(1.0), 0.52) * (causticPeak * 0.65 + sparkles * 0.92)
-                + float3(1.0) * edgeMeniscus;
-            float mistInt = max(layeredWaveAlpha, max(causticPeak * 0.55, max(edgeMeniscus, sparkles * 0.72)));
-
-            accumRGB += washColor + mistColor * u.glowIntensity;
-            accumAlpha = max(accumAlpha, clamp(max(washAlpha, mistInt * 0.88), 0.0, 0.94));
+            accumRGB += auroraCol * power + float3(1.0) * (borderCore * 0.34 * power);
+            accumAlpha = max(accumAlpha, clamp(power, 0.0, 0.96));
         }
     }
 

@@ -10,14 +10,17 @@ data class PairingQrPayload(
     val wsPort: Int,
     val httpPort: Int,
     val secret: String,
-    val fingerprint: String
+    val fingerprint: String,
+    val fallbackHosts: List<String> = emptyList()
 )
 
 data class ApkUpdateInfo(
     val versionCode: Int,
     val versionName: String,
     val sizeBytes: Long,
-    val sha256: String
+    val sha256: String,
+    val appVersion: String? = null,
+    val downloadUrl: String? = null
 ) {
     companion object {
         fun fromJson(obj: JSONObject?): ApkUpdateInfo? = obj?.let {
@@ -25,7 +28,9 @@ data class ApkUpdateInfo(
                 versionCode = it.optInt("versionCode", 0),
                 versionName = it.optString("versionName", "unknown"),
                 sizeBytes = it.optLong("sizeBytes", 0L),
-                sha256 = it.optString("sha256", "")
+                sha256 = it.optString("sha256", ""),
+                appVersion = it.optString("appVersion", "").ifBlank { null },
+                downloadUrl = it.optString("downloadUrl", "").ifBlank { null }
             )
         }
     }
@@ -187,7 +192,9 @@ object PortalProtocol {
         ed25519Pub: String? = null,
         preferredMode: PortalAnimMode = PortalAnimMode.AURORA_ISLAND,
         clipboardEnabled: Boolean = false,
-        authSig: String? = null
+        authSig: String? = null,
+        appVersion: String? = null,
+        versionCode: Int? = null
     ): String {
         return JSONObject()
             .put("v", VERSION)
@@ -199,6 +206,8 @@ object PortalProtocol {
                 put("platform", PortalPlatform.ANDROID.wireValue)
                 if (!ed25519Pub.isNullOrBlank()) put("ed25519Pub", ed25519Pub)
                 if (!authSig.isNullOrBlank()) put("authSig", authSig)
+                if (!appVersion.isNullOrBlank()) put("appVersion", appVersion)
+                if (versionCode != null) put("versionCode", versionCode)
                 put("protocol", VERSION)
                 put("caps", JSONObject().apply {
                     put("animationModes", JSONArray(PortalAnimMode.entries.map { it.wireValue }))
@@ -603,10 +612,15 @@ object PortalProtocol {
             val httpPort = params["http"]?.toIntOrNull() ?: 0
             val secret = params["secret"].orEmpty()
             val fp = params["fp"].orEmpty().lowercase()
+            val fallbackHosts = params["ips"]
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() && it != ip }
+                .orEmpty()
             if (ip.isBlank() || wsPort <= 0 || httpPort <= 0 || secret.isBlank() || fp.length < 32) {
                 null
             } else {
-                PairingQrPayload(ip, wsPort, httpPort, secret, fp)
+                PairingQrPayload(ip, wsPort, httpPort, secret, fp, fallbackHosts)
             }
         }.getOrNull()
     }
